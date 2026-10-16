@@ -32,6 +32,8 @@ Saving privately does not start sharing. Explicit sharing retains exact archive 
 
 ## Gates
 
+Run `pnpm status` for implemented coverage and current-source verified readiness against the fixed [delivery criteria](DELIVERY.md). Missing or stale evidence earns no verified credit.
+
 `pnpm check` runs strict TypeScript, typed ESLint, official Effect diagnostics, unused-code/dependency scans, import rules, tests, and WXT build verification. Effect warnings/errors fail CI. JavaScript source, diagnostic suppressions, module cycles, Node imports in browser code, and aggregator imports of article transports are rejected.
 
 The pinned Helia version has a small pnpm patch for pin-owner removal and repeated DAG references. Keep `patches/helia@7.1.16.patch`, the workspace patch registration and lockfile together. Native shared-block lifecycle tests protect retained snapshots during removal and garbage collection; remove the patch only when an upstream version passes those tests.

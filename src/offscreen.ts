@@ -1,6 +1,6 @@
 import { Effect, Predicate, Schema } from 'effect';
 import { BrowserIpfs } from './transport/ipfs.ts';
-import { IpfsReservations } from './storage/ipfs.ts';
+import { IpfsReadBudget, IpfsReservations } from './storage/ipfs.ts';
 import { startInspection } from './platform/offscreen.ts';
 import { decodeArticle, MAX_ARTICLE_BYTES } from './domain/article.ts';
 import { BoundaryError, errorMessage } from './domain/errors.ts';
@@ -27,7 +27,8 @@ const io = <A>(operation: () => PromiseLike<A>) =>
   Effect.tryPromise({try: operation, catch: cause => BoundaryError.from(cause)});
 
 // Construction is inert. The transport starts only for an explicit command or retained contribution consent.
-const mesh = new BrowserIpfs({reservations: new IpfsReservations()});
+const readBudget = new IpfsReadBudget();
+const mesh = new BrowserIpfs({reservations: new IpfsReservations(), readBudget: (bytes, signal) => readBudget.take(bytes, signal)});
 startInspection();
 
 const handle = Effect.fn('Offscreen.mesh')(function* (input: unknown) {

@@ -16,10 +16,10 @@ import { noise } from '@libp2p/noise';
 import { yamux } from '@libp2p/yamux';
 import { multiaddr } from '@multiformats/multiaddr';
 import { IDBBlockstore } from 'blockstore-idb';
-import { BlackHoleBlockstore } from 'blockstore-core';
+import { BaseBlockstore, BlackHoleBlockstore } from 'blockstore-core';
 import { IDBDatastore } from 'datastore-idb';
 import { MemoryDatastore } from 'datastore-core';
-import { Key } from 'interface-datastore';
+import { Key, type Datastore } from 'interface-datastore';
 import { CID } from 'multiformats/cid';
 import { decodeArticle, MAX_ARTICLE_BYTES } from '../domain/article.ts';
 import { BoundaryError, IpfsQuotaError } from '../domain/errors.ts';
@@ -32,12 +32,23 @@ const io = <A>(operation: (signal: AbortSignal) => PromiseLike<A>) =>
 const reject = (message: string) => Effect.fail(BoundaryError.from(new Error(message)));
 const BYTE_LIMIT = 32 * 1024 * 1024;
 
+/** A native pin walker can inspect local blocks, never fetch or announce them. */
+class PinBlocks extends BaseBlockstore {
+  readonly #blocks: ContributedBlocks;
+  constructor(blocks: ContributedBlocks) {super(); this.#blocks = blocks;}
+  override get(...args: Parameters<IDBBlockstore['get']>) {return this.#blocks.localRead(...args);}
+  override has(...args: Parameters<IDBBlockstore['has']>) {return this.#blocks.has(...args);}
+}
+
 /** Only explicitly contributed blocks enter this store. */
 export class ContributedBlocks extends IDBBlockstore {
   #stored = 0;
   readonly #mutations = new Map<string, Promise<void>>();
-  #sent = 0;
-  #window = Date.now();
+  readonly #readBudget: ((bytes: number, signal?: AbortSignal) => Promise<void>) | undefined;
+  constructor(name: string, readBudget?: (bytes: number, signal?: AbortSignal) => Promise<void>) {
+    super(name);
+    this.#readBudget = readBudget;
+  }
   override async open() {
     await super.open();
     this.#stored = 0;
@@ -85,13 +96,17 @@ export class ContributedBlocks extends IDBBlockstore {
     });
   }
   override async *get(...args: Parameters<IDBBlockstore['get']>) {
-    if (Date.now() - this.#window >= 3600000) {this.#window = Date.now(); this.#sent = 0;}
     for await (const bytes of super.get(...args)) {
-      if (this.#sent + bytes.length > 64 * 1024 * 1024)
-        throw new Error('Mesh serving reached its hourly bandwidth limit.');
-      this.#sent += bytes.length;
+      await this.#readBudget?.(bytes.length, args[1]?.signal);
+      args[1]?.signal?.throwIfAborted();
       yield bytes;
     }
+  }
+  localRead(...args: Parameters<IDBBlockstore['get']>) {return super.get(...args);}
+  localPins(datastore: Datastore) {
+    // This storage-only Helia instance is never started and has no brokers or
+    // network resources. It shares the original store/accounting, not a second DB.
+    return createHeliaLight({datastore, blockstore: new PinBlocks(this), routers: [], blockBrokers: []}).pins;
   }
   override async delete(...args: Parameters<IDBBlockstore['delete']>) {
     const [cid, options] = args;
@@ -188,9 +203,9 @@ const consentStore = (): Consent => {
     set: enabled => access(async () => {await datastore.put(key, new Uint8Array([enabled ? 1 : 0]));})
   };
 };
-const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}): Promise<MeshNode> => {
+const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}, readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>): Promise<MeshNode> => {
   const datastore = contributing ? new IDBDatastore('emberpage-mesh-node-v1') : new MemoryDatastore();
-  const blocks = contributing ? new ContributedBlocks('emberpage-mesh-blocks-v1') : new ReceivedBlocks(download);
+  const blocks = contributing ? new ContributedBlocks('emberpage-mesh-blocks-v1', offline ? undefined : readBudget) : new ReceivedBlocks(download);
   if (datastore instanceof IDBDatastore) await datastore.open();
   if (blocks instanceof IDBBlockstore) await blocks.open();
   const storage = createHeliaLight({datastore, blockstore: blocks, routers: offline ? [] : [delegatedHTTPRouter({url: 'https://delegated-ipfs.dev', filterProtocols: ['transport-bitswap'], filterAddrs: ['webrtc','wss','tls']})]});
@@ -211,7 +226,7 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
   connectionCount = () => connected?.libp2p.getConnections().length ?? 0;
   const node = connected ?? storage;
   const fs = unixfs(node);
-  const pins = new SnapshotPins(node.pins);
+  const pins = new SnapshotPins(blocks instanceof ContributedBlocks ? blocks.localPins(datastore) : node.pins);
   const close = async () => {
     for (const connection of connected?.libp2p.getConnections() ?? []) connection.abort(new Error('Mesh session closed.'));
     await node.stop();
@@ -243,11 +258,12 @@ export class BrowserIpfs {
   #maintenance = false;
   #epoch = 0;
   readonly #pending = new Map<string, Deferred.Deferred<IpfsMirror, BoundaryError>>();
-  constructor({reservations, consent, createNode = createBrowserNode, timeoutMs = 60000}: {
-    reservations: Reservations; consent?: Consent; createNode?: (contributing: boolean, offline?: boolean, download?: DownloadLimit) => Promise<MeshNode>; timeoutMs?: number;
+  constructor({reservations, consent, createNode, readBudget, timeoutMs = 60000}: {
+    reservations: Reservations; consent?: Consent; createNode?: (contributing: boolean, offline?: boolean, download?: DownloadLimit) => Promise<MeshNode>;
+    readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>; timeoutMs?: number;
   }) {
     this.#reservations = reservations; this.#consent = consent ?? consentStore();
-    this.#createNode = createNode; this.#timeoutMs = timeoutMs;
+    this.#createNode = createNode ?? ((contributing, offline, download) => createBrowserNode(contributing, offline, download, readBudget)); this.#timeoutMs = timeoutMs;
   }
   #contributor() {
     return this.#publisher ??= this.#createNode(true).catch(error => {this.#publisher = undefined; throw error;});

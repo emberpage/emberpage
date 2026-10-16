@@ -78,7 +78,7 @@ Only verified survivors merge by content hash. Rank by `(up-down+2)/(ageHours+2)
 | Reader vault | Same, independently |
 | Shared IPFS snapshots | 100 records / 16 MiB snapshot payloads |
 | IPFS block store | 32 MiB actual block bytes |
-| Mesh block reads/serving | 64 MiB per hourly window per worker |
+| Mesh block reads/serving | Durable 64 MiB hourly window; aggregate 256 KiB/s read pacing; backlog ≤8 seconds |
 | Discovery ledger | 1,000 listings / 2 MiB |
 | Vote ledger | 5,000 events / 4 MiB |
 | Pending receipts | 20 records / 256 KiB |
@@ -92,3 +92,5 @@ Bodies have no age expiry. Discovery covers 30 days; popularity covers seven. Th
 The optional aggregator imports read-only metadata directory/contracts, never article bodies, signing keys, or extension transport. The extension does not depend on it. Dashboard refresh waits 60 seconds after each completed pass. SQLite retains 1,000 listings / 2 MiB and 5,000 votes / 4 MiB within 30 days; detailed journal ≤7 days / 500 events / 1 MiB; hourly counters ≤168 buckets / 32 KiB. Counters represent observations, not unique people.
 
 Close each finite relay subscription on completion, limits, rejection, disconnection, cancellation, or timeout. Distinguish empty completed queries from failed queries. Mesh and relays can fail independently; retain readable local copies and report incomplete operations.
+
+Mesh block-read accounting commits atomically before bytes become available and survives offscreen/node restarts. It conservatively includes local verification reads; native pin walks use a local read-only blockstore with no network brokers and do not consume the serving budget; canceled reservations stay charged. Offline cleanup bypasses read pacing so exhaustion cannot prevent removal. This bounds payload release into Bitswap, not exact wire bandwidth: Bitswap buffers messages, and relay, WebRTC, encryption and control traffic add overhead. The installed Bitswap interface has no outgoing-byte throttler; a strict wire-speed limit remains unqualified.

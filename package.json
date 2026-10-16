@@ -20,7 +20,8 @@
     "lint": "eslint . --max-warnings 0",
     "scan": "knip && depcruise src entrypoints aggregator --config .dependency-cruiser.json && tsx scripts/check-repo.ts",
     "smoke:images": "SMOKE_SCREENSHOT_PERMISSION=1 tsx scripts/smoke-images.ts",
-    "lint:effect": "effect-language-service diagnostics --project tsconfig.json --strict --format github-actions"
+    "lint:effect": "effect-language-service diagnostics --project tsconfig.json --strict --format github-actions",
+    "status": "tsx scripts/status.ts"
   },
   "dependencies": {
     "@helia/bitswap": "4.0.20",

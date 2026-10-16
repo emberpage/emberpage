@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "baselineCommit": "d2af85afe82bf91d1c766c8988124af0e61a9ede",
+  "scope": "Browser-only Ember Page delivery: unified articles, consent-based reseeding, bounded contribution and optional BYOK pinning.",
+  "gates": [
+    {
+      "id": "private-save",
+      "title": "Private capture remains private",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/application/archive.ts:183",
+      "acceptance": "Capture, preview and text-only recovery save locally without pin/listing calls."
+    },
+    {
+      "id": "offline-library",
+      "title": "Offline archive lifecycle",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/storage/indexeddb.ts:155",
+      "acceptance": "Read, remove and quota behavior preserve private and retained copies; damaged entries remain removable."
+    },
+    {
+      "id": "snapshot-identity",
+      "title": "Exact snapshot identity",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/domain/article.ts:87",
+      "acceptance": "Download, mirror and optional pinning preserve exact bytes/CID; URL grouping does not conflate revisions."
+    },
+    {
+      "id": "unified-articles",
+      "title": "One article model and store",
+      "weight": 5,
+      "implemented": false,
+      "source": "src/extension.ts:76",
+      "acceptance": "Original and downloaded copies use the same article workflow/store without writer/reader role branches."
+    },
+    {
+      "id": "archive-upgrade",
+      "title": "Lossless archive upgrade",
+      "weight": 5,
+      "implemented": false,
+      "source": "src/storage/indexeddb.ts:160",
+      "acceptance": "Existing private, downloaded, pending and contributed copies survive upgrade, interruption and duplicate collisions without privacy changes."
+    },
+    {
+      "id": "explicit-sharing",
+      "title": "Explicit initial publication",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/application/archive.ts:204",
+      "acceptance": "Private capture is never published by saving; explicit sharing has accurate success/retry states."
+    },
+    {
+      "id": "default-reseeding",
+      "title": "Consent-based default reseeding",
+      "weight": 5,
+      "implemented": false,
+      "source": "src/application/archive.ts:334",
+      "acceptance": "After global contribution consent, a selected public copy explicitly opened/downloaded seeds by default; finding/validating candidate cards does not publish all candidates. Denial, restart, cancellation and per-file off preserve policy."
+    },
+    {
+      "id": "per-file-serving",
+      "title": "Per-file serving override",
+      "weight": 5,
+      "implemented": false,
+      "source": "src/application/archive.ts:530",
+      "acceptance": "Turn serving off for a public copy without deleting its offline article; persisted opt-out survives rediscovery."
+    },
+    {
+      "id": "global-serving",
+      "title": "Global contribution off",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/transport/ipfs.ts:260",
+      "acceptance": "Persisted global off stops contribution and prevents reseeding/resume until explicit re-enable, while local reading works."
+    },
+    {
+      "id": "connection-bounds",
+      "title": "Bounded peer concurrency",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/transport/ipfs.ts:199",
+      "acceptance": "Connection, dial, relay and Bitswap limits hold under concurrent requests and leave room for readers."
+    },
+    {
+      "id": "upload-rate",
+      "title": "Actual outbound upload rate bound",
+      "weight": 5,
+      "implemented": false,
+      "source": "src/transport/ipfs.ts:86",
+      "acceptance": "Measured aggregate outbound payload rate stays within the documented cap under concurrent peers; blockstore pacing alone is not proof."
+    },
+    {
+      "id": "durable-traffic",
+      "title": "Restart-durable traffic budget",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/transport/ipfs.ts:90",
+      "acceptance": "Traffic budget survives node/restart/recreation, serializes concurrent charges, fails closed on corrupt storage and defines counted bytes honestly."
+    },
+    {
+      "id": "untrusted-input",
+      "title": "Untrusted content protection",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/extraction/sanitize.ts:97",
+      "acceptance": "Bounded decompression/images, sanitized rendering, signed metadata, route validation and authenticated Chrome messages resist malformed fixtures."
+    },
+    {
+      "id": "recovery",
+      "title": "Cancellation and quota recovery",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/transport/ipfs.ts:274",
+      "acceptance": "Failed/canceled import, pin, listing and deletion retain recoverable ownership without stranded blocks or loss of shared leaves."
+    },
+    {
+      "id": "pinning-configuration",
+      "title": "Safe optional BYOK configuration",
+      "weight": 5,
+      "implemented": false,
+      "source": "docs/DEVELOPMENT.md:35",
+      "acceptance": "User configures optional HTTPS endpoint/token; credentials never enter metadata/logs; no bundled key, mandatory account or weakened permissions."
+    },
+    {
+      "id": "pinning-lifecycle",
+      "title": "Confirmed external pin lifecycle",
+      "weight": 5,
+      "implemented": false,
+      "source": "docs/VERIFICATION.md:13",
+      "acceptance": "Standard pin request carries the existing CID; queued/pinning/failed are distinguished from confirmed pinned; cancel/retry/offline states preserve local copy."
+    },
+    {
+      "id": "discovery-ranking",
+      "title": "Current-URL discovery and ranking",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/application/archive.ts:305",
+      "acceptance": "Signed URL-scoped listings lead to validated snapshots; mirrors combine availability without inflating ratings."
+    },
+    {
+      "id": "architecture-gates",
+      "title": "Modularity and reproducible CI",
+      "weight": 5,
+      "implemented": true,
+      "source": "docs/DEVELOPMENT.md:39",
+      "acceptance": "Strict TS, Effect diagnostics, WXT, pinned pnpm/lockfile, unused/import gates and metadata-only aggregator pass without suppressions."
+    },
+    {
+      "id": "usable-flows",
+      "title": "Accessible packaged user flows",
+      "weight": 5,
+      "implemented": true,
+      "source": "src/pages/reader.ts:107",
+      "acceptance": "Private save/share/find/read/pause/remove remain clear, keyboard usable and coherent in light/dark/narrow layouts, with honest offline/error states."
+    },
+    {
+      "id": "independent-transfer",
+      "title": "Packaged independent-network transfer",
+      "weight": 5,
+      "implemented": true,
+      "source": "docs/VERIFICATION.md:5",
+      "acceptance": "Current packaged offscreen extension transfers a complete synthetic snapshot across independent networks with exact hash/size and cleanup; direct-fixture and live-discovery evidence remain distinct."
+    }
+  ]
+}

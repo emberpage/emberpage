@@ -11,7 +11,8 @@ import { IDBDatastore } from 'datastore-idb';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { encodeArticle } from '../src/domain/article.ts';
 import { indexedDB } from 'fake-indexeddb';
-import { IpfsReservations } from '../src/storage/ipfs.ts';
+import { IpfsReadBudget, IpfsReservations } from '../src/storage/ipfs.ts';
+import { IndexedRecords } from '../src/storage/indexeddb.ts';
 import { BrowserIpfs, ContributedBlocks, ReceivedBlocks, SnapshotPins } from '../src/transport/ipfs.ts';
 import { meshRoutes as fixtureRoutes } from './mesh-fixture.ts';
 import type { Listing } from '../src/domain/types.ts';
@@ -47,7 +48,7 @@ function fixture({corrupt = false, oversized = false, routeFail = false, hang = 
     });
   };
   const consent = {get: () => Promise.resolve(enabled), set: (value: boolean) => {enabled = value; return Promise.resolve();}};
-  return {node: new BrowserIpfs({reservations: ledger, createNode: factory, consent, timeoutMs}), trace, pins, ledger, consent, factory};
+  return {node: new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: ledger, createNode: factory, consent, timeoutMs}), trace, pins, ledger, consent, factory};
 }
 await test('browser pins require an explicit action, verify exact bytes, retain durable accounting and enable serving', async () => {
   const {node, trace, ledger, consent} = fixture();
@@ -120,7 +121,7 @@ await test('quota failure leaves the private article untouched and never starts 
 await test('a stale persisted-consent read cannot restart serving after Pause', async () => {
   const {ledger, factory, trace} = fixture();
   const {promise, resolve} = Promise.withResolvers<boolean>();
-  const node = new BrowserIpfs({reservations: ledger, createNode: factory, consent: {get: () => promise, set: () => Promise.resolve()}});
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: ledger, createNode: factory, consent: {get: () => promise, set: () => Promise.resolve()}});
   const resume = Effect.runPromise(node.resumeEffect());
   await Effect.runPromise(node.pauseEffect());
   resolve(true);
@@ -138,11 +139,22 @@ await test('removing a paused contribution uses only offline maintenance and kee
   assert.deepEqual(await ledger.list(), []);
 });
 
+await test('removing one contribution preserves the live publisher and routes for other retained copies', async () => {
+  const {node, ledger, trace, consent} = fixture();
+  await Effect.runPromise(node.mirrorEffect(copy));
+  await ledger.reserve('f'.repeat(64), 1, cid);
+  trace.length = 0;
+  await Effect.runPromise(node.forgetEffect(copy.blobHash));
+  assert.deepEqual(trace, ['unpin', 'collect']);
+  assert.equal((await ledger.list()).length, 1);
+  assert.equal(await consent.get(), true);
+});
+
 await test('cancelled removal holds its guard until native unpin settles, so a new pin cannot be erased later', async () => {
   const f = fixture();
   const {promise: started, resolve: ready} = Promise.withResolvers<void>();
   const {promise: finish, resolve: finishUnpin} = Promise.withResolvers<void>();
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, download) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, download) => {
     const session = await f.factory(contributing, offline, download);
     return {...session, unpin: async (value: string) => {ready(); await finish; await session.unpin(value);}};
   }});
@@ -168,7 +180,7 @@ await test('clear collects orphaned blocks even when no pin reservation remains'
 await test('receive-only factory receives an independent block limit including bounded DAG metadata', async () => {
   const f = fixture();
   const budget = {remainingBytes: copy.size * 2};
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: (contributing, offline, limit) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: (contributing, offline, limit) => {
     if (!contributing) {
       assert.equal(limit?.maximumBytes, copy.size + 65536);
       assert.equal(limit?.budget, budget);
@@ -262,13 +274,92 @@ await test('receive-only blocks enforce requested-network byte caps and never be
   await assert.rejects(scarce.put(key, bytes), /search reached its download limit/);
 });
 
+await test('contributed read quota survives reconstruction and expires only after its durable hourly window', async () => {
+  const name = 'read-quota-' + crypto.randomUUID();
+  let now = 10000;
+  const options = {name, indexedDB, now: () => now,
+    wait: (milliseconds: number) => {now += milliseconds; return Promise.resolve();}};
+  const first = new IpfsReadBudget(options);
+  for (let n = 0; n < 32; n++) await first.take(2 * 1024 * 1024);
+  const reopened = new IpfsReadBudget(options);
+  await assert.rejects(reopened.take(1), /hourly bandwidth limit/);
+  now = 9999;
+  await assert.rejects(reopened.take(1), /hourly bandwidth limit/);
+  now = 10000 + 3600000;
+  await reopened.take(256 * 1024);
+  assert.equal(now, 10000 + 3600000 + 1000);
+});
+
+await test('independent read-budget instances atomically share pacing and reject an excessive backlog', async () => {
+  const name = 'read-pacing-' + crypto.randomUUID();
+  const waits: number[] = [];
+  const options = {name, indexedDB, now: () => 10000,
+    wait: (milliseconds: number) => {waits.push(milliseconds); return Promise.resolve();}};
+  const results = await Promise.allSettled(Array.from({length: 10}, () => new IpfsReadBudget(options).take(256 * 1024)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 8);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 2);
+  assert.deepEqual(waits.toSorted((a, b) => a - b), [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]);
+});
+
+await test('canceled block reads release no bytes and retain their conservative durable debit', async () => {
+  const name = 'read-cancel-' + crypto.randomUUID();
+  let now = 10000;
+  const controller = new AbortController();
+  const {promise: entered, resolve: enter} = Promise.withResolvers<void>();
+  const budget = new IpfsReadBudget({name, indexedDB, now: () => now,
+    wait: (_milliseconds, signal) => {enter(); return Effect.runPromise(Effect.never, {signal});}});
+  const store = new ContributedBlocks('read-block-' + crypto.randomUUID(), (bytes, signal) => budget.take(bytes, signal));
+  await store.open();
+  try {
+    const bytes = new Uint8Array(256 * 1024);
+    const key = CID.createV1(0x55, await sha256.digest(bytes));
+    await store.put(key, bytes);
+    const read = store.get(key, {signal: controller.signal}).next();
+    const rejected = assert.rejects(read, /interrupt|abort/i);
+    await entered;
+    controller.abort();
+    await rejected;
+    now += 1000;
+    const reopened = new IpfsReadBudget({name, indexedDB, now: () => now,
+      wait: (milliseconds: number) => {now += milliseconds; return Promise.resolve();}});
+    for (let n = 0; n < 31; n++) await reopened.take(2 * 1024 * 1024);
+    for (let n = 0; n < 7; n++) await reopened.take(256 * 1024);
+    await assert.rejects(reopened.take(1), /hourly bandwidth limit/);
+    await store.delete(key);
+    assert.equal(await store.has(key), false);
+  } finally {await store.close(); await store.destroy();}
+});
+
+await test('pre-canceled and invalid block reads do not reserve a pacing slot', async () => {
+  const waits: number[] = [];
+  const budget = new IpfsReadBudget({name: 'read-invalid-' + crypto.randomUUID(), indexedDB, now: () => 10000,
+    wait: (milliseconds: number) => {waits.push(milliseconds); return Promise.resolve();}});
+  await assert.rejects(budget.take(256 * 1024, AbortSignal.abort()), /abort/i);
+  for (const value of [-1, 0, Number.NaN, 0.5, 2 * 1024 * 1024 + 1]) await assert.rejects(budget.take(value));
+  await budget.take(256 * 1024);
+  assert.deepEqual(waits, [1000]);
+});
+
+await test('corrupted durable read accounting fails closed without releasing bytes or resetting the quota', async () => {
+  const name = 'read-corrupt-' + crypto.randomUUID();
+  const records = new IndexedRecords({name, indexedDB});
+  const corrupted = {id: 'reads', windowStartedAt: 10000, usedBytes: -1, availableAt: 10000};
+  await records.update(() => [corrupted]);
+  let released = false;
+  const budget = new IpfsReadBudget({name, indexedDB, now: () => 10000,
+    wait: () => {released = true; return Promise.resolve();}});
+  await assert.rejects(budget.take(1));
+  assert.equal(released, false);
+  assert.deepEqual(await records.get('reads'), corrupted);
+});
+
 await test('failed imports retain cleanup reservations until explicit removal collects partial blocks', async () => {
   const f = fixture();
   const store = new ContributedBlocks('failed-import-' + crypto.randomUUID());
   await store.open();
   const chunk = new Uint8Array([4, 5, 6]);
   const key = CID.createV1(0x55, await sha256.digest(chunk));
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
     const session = await f.factory(contributing, offline, limit);
     return {...session, add: async () => {await store.put(key, chunk); throw new Error('Import interrupted after a block write');},
       collect: async () => {await store.delete(key); f.trace.push('collect');}};
@@ -289,7 +380,7 @@ await test('canceled import holds the mutation guard until native writes settle 
   const f = fixture();
   const {promise: started, resolve: ready} = Promise.withResolvers<void>();
   const {promise: finish, resolve: finishImport} = Promise.withResolvers<void>();
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
     const session = await f.factory(contributing, offline, limit);
     return {...session, add: async () => {ready(); await finish; return cid;}};
   }});
@@ -306,9 +397,55 @@ await test('canceled import holds the mutation guard until native writes settle 
 });
 await test('node startup failure releases an unused reservation without starting an import', async () => {
   const f = fixture();
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: () => Promise.reject(new Error('Startup failed'))});
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: () => Promise.reject(new Error('Startup failed'))});
   await assert.rejects(Effect.runPromise(node.mirrorEffect(copy)), /Startup failed/);
   assert.deepEqual(await f.ledger.list(), []);
+});
+
+await test('native pin walks and collection remain possible after serving exhaustion without bypassing remote reads', async () => {
+  let metered = 0, fetched = 0, announced = 0;
+  let exhausted = true;
+  const blocks = new ContributedBlocks('native-read-quota-' + crypto.randomUUID(), () => {
+    if (!exhausted) return Promise.resolve();
+    metered++;
+    return Promise.reject(new Error('Mesh block reads reached their hourly bandwidth limit.'));
+  });
+  await blocks.open();
+  const node = createHeliaLight({blockstore: blocks, datastore: new MemoryDatastore(), routers: []});
+  await node.start();
+  try {
+    const fs = unixfs(node);
+    const first = new Uint8Array(600000).fill(7);
+    const second = first.slice(); second[second.length - 1] = 8;
+    const options = {cidVersion: 1 as const, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})};
+    const a = await fs.addBytes(first, options), b = await fs.addBytes(second, options);
+    const pins = new SnapshotPins(blocks.localPins(node.datastore));
+    node.addBlockBroker({name: 'unexpected-network', retrieve: () => {fetched++; return Promise.reject(new Error('Unexpected network fetch'));},
+      announce: () => {announced++; return Promise.resolve();}});
+    await pins.pin(a.toString(), new AbortController().signal);
+    await pins.pin(b.toString(), new AbortController().signal);
+    assert.equal(metered, 0);
+    await assert.rejects(blocks.get(a).next(), /hourly bandwidth limit/);
+    await assert.rejects(blocks.get(a, {signal: new AbortController().signal}).next(), /hourly bandwidth limit/);
+    await pins.unpin(a.toString());
+    await node.gc();
+    assert.equal(await pins.isPinned(b.toString()), true);
+    const chunks = [];
+    exhausted = false;
+    for await (const chunk of fs.cat(b)) chunks.push(chunk);
+    exhausted = true;
+    assert.deepEqual(Buffer.concat(chunks), Buffer.from(second));
+    await pins.unpin(b.toString());
+    await node.gc();
+    let remaining = 0;
+    for await (const pair of blocks.getAll()) {void pair; remaining++;}
+    assert.equal(remaining, 0);
+    assert.equal(metered, 2);
+    const missing = CID.createV1(0x55, await sha256.digest(new Uint8Array([99])));
+    await assert.rejects(async () => blocks.localRead(missing).next(), /not found/i);
+    assert.equal(fetched, 0);
+    assert.equal(announced, 0);
+  } finally {await node.stop(); await blocks.close(); await blocks.destroy();}
 });
 
 await test('native root pins accept repeated explicit contribution and repair incomplete removal', async () => {
@@ -337,7 +474,7 @@ await test('canceled pin holds the mutation guard until native pin writes settle
   const f = fixture();
   const {promise: started, resolve: ready} = Promise.withResolvers<void>();
   const {promise: finish, resolve: finishPin} = Promise.withResolvers<void>();
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
     const session = await f.factory(contributing, offline, limit);
     return {...session, pin: async (value: string) => {ready(); await finish; await session.pin(value);}};
   }});
@@ -373,7 +510,7 @@ await test('native IndexedDB pin commits finish before canceled mesh cleanup sta
     }
     return result;
   };
-  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
+  const node = new BrowserIpfs({readBudget: () => Promise.resolve(), reservations: f.ledger, consent: f.consent, createNode: async (contributing, offline, limit) => {
     const session = await f.factory(contributing, offline, limit);
     return {...session, add: async (bytes: Uint8Array) => (await fs.addBytes(bytes)).toString(),
       pin: (value: string, signal: AbortSignal) => pins.pin(value, signal),
