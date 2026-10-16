@@ -69,6 +69,18 @@ index e9b533bb6f40df22b4510fab35f5ebc586c10caf..1044fa556be829b16b19fd8cf8c90b5c
                          await stream.onDrain(options);
                      }
                  }
+diff --git a/dist/src/peer-want-lists/index.js b/dist/src/peer-want-lists/index.js
+index d097af5613f8883c083508a1202a7aa2bdd042ca..79255a1346b42ecfecf4fac84501778bdc602026 100644
+--- a/dist/src/peer-want-lists/index.js
++++ b/dist/src/peer-want-lists/index.js
+@@ -103,6 +103,7 @@ export class PeerWantLists {
+         await Promise.all(ledgers.map(async (ledger) => ledger.queueSendOperation(undefined, options)));
+     }
+     peerDisconnected(peerId) {
++        this.ledgerMap.get(peerId)?.stop();
+         this.ledgerMap.delete(peerId);
+     }
+ }
 diff --git a/dist/src/utils/split-message.js b/dist/src/utils/split-message.js
 index 1dbf9332111092f7789a5e60a15a1c6ef10954d6..861effc4294a506c96959bcf24cc877e56b1375c 100644
 --- a/dist/src/utils/split-message.js
@@ -142,6 +154,12 @@ index a29fe9f39dc6f08fb03591a81566d7d5bc506037..a868437e06f2936cf1251687762ef37f
              await stream.onDrain(options)
            }
          }
+diff --git a/src/peer-want-lists/index.ts b/src/peer-want-lists/index.ts
+index 8310c70a7c6522bd493db759bce20f0bb71ae3fa..2ef9ee15d20324f2f9ab90f4084de9a31a6f06c2 100644
+--- a/src/peer-want-lists/index.ts
++++ b/src/peer-want-lists/index.ts
+@@ -161,0 +162 @@
++    this.ledgerMap.get(peerId)?.stop()
 diff --git a/src/utils/split-message.ts b/src/utils/split-message.ts
 index 2ececf6ef0dc9d0a458dcd23cb55f4b14164a418..b4c0e053d978b1a4ee34b3cb10fb4387332faeba 100644
 --- a/src/utils/split-message.ts
