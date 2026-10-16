@@ -516,3 +516,11 @@ details .quiet {
   }
 }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto; } }
+
+#pinning-form {padding: 0 12px 12px;}
+#pinning-form label {display: block; margin-top: 10px;}
+#pinning-form input {
+  width: 100%; padding: 8px; margin-top: 4px;
+  color: var(--foreground); background: var(--background);
+  border: 1px solid var(--border); border-radius: var(--radius);
+}

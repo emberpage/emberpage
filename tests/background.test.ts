@@ -22,8 +22,10 @@ function newestDraft() {
   const openedPage=opened.at(-1);assert(openedPage);const id=new URL(openedPage.url).searchParams.get('id');assert(id);
   const draft=session[`draft:${id}`];assert(Schema.is(draftSchema)(draft));return {id,draft};
 }
+let refuseStorageRestriction = false;
 function storage(data:Record<string,unknown>) {
   return {
+    setAccessLevel() {return refuseStorageRestriction ? Promise.reject(new Error('synthetic-sensitive-token')) : Promise.resolve();},
     get(keys:string|string[]) {
       if (typeof keys === 'string') keys = [keys];
       return Promise.resolve(Object.fromEntries(keys.map((key) => [key, data[key]])));
@@ -307,4 +309,24 @@ await test('contribution invalidation reports stopped only after successful paus
   assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'removed', articleId: 'missing-copy'});
   assert.equal((await message('CLEAR')).ok, true);
   assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'removed'});
+});
+
+await test('pinning commands redact secrets and reject untrusted senders before saving', async () => {
+  const secret = 'synthetic-sensitive-token';
+  for (const from of [{...sender, url: article.url}, {...sender, id: 'other-extension'}]) {
+    const response = await message('SAVE_PINNING', {endpoint: 'https://pin.example.org', token: secret}, from);
+    assert.equal(response.ok, false); assert.ok(!JSON.stringify(response).includes(secret));
+  }
+  const response = await message('SAVE_PINNING', {endpoint: 'https://pin.example.org/?secret=' + secret, token: secret});
+  assert.equal(response.ok, false); assert.ok(!JSON.stringify(response).includes(secret));
+});
+await test('startup restriction refusal blocks capture while local archive commands remain available', async () => {
+  refuseStorageRestriction = true;
+  startBackground();
+  const response = await message('CAPTURE', {tabId: 1});
+  assert.equal(response.ok, false); assert.match(response.error ?? '', /storage access/);
+  assert.equal((await message('LIBRARY')).ok, true);
+  assert.equal((await message('PINNING_CONFIG')).ok, false);
+  refuseStorageRestriction = false;
+  assert.equal((await message('CAPTURE', {tabId: 1})).ok, true, 'A later capture retries the failed access restriction');
 });

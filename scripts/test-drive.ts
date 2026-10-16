@@ -223,6 +223,31 @@ const scenarios = [
       assert.doesNotMatch(await popup.locator('#library-list').textContent() || '', /Unrelated/);
       assert.equal(await popup.getByRole('button', { name: 'Find saved copies', exact: true }).isVisible(), true);
       assert.deepEqual(publicRequests, [], 'Local page filtering never queries public services');
+      const beforePinningRequests = publicRequests.length;
+      await activate(popup, '#pinning-settings > summary');
+      await popup.locator('#pinning-endpoint').fill('https://pin.example.org/psa');
+      await popup.locator('#pinning-token').fill('synthetic-fixture-token');
+      await activate(popup, '#save-pinning');
+      await popup.waitForFunction(() => document.querySelector('#pinning-state')?.textContent?.includes('Settings saved locally'));
+      assert.equal(await popup.locator('#pinning-token').inputValue(), '');
+      const config = await successful('PINNING_CONFIG');
+      assert.deepEqual(config, {endpoint: 'https://pin.example.org/psa', configured: true});
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await popup.emulateMedia({colorScheme});
+        await popup.screenshot({path: `artifacts/pinning-settings-${colorScheme}.png`, fullPage: true});
+        await popup.locator('#pinning-settings > summary').scrollIntoViewIfNeeded();
+        await popup.screenshot({path: `artifacts/pinning-settings-overview-${colorScheme}.png`, fullPage: true});
+        await popup.locator('#save-pinning').scrollIntoViewIfNeeded();
+      }
+      await popup.reload();
+      await activate(popup, '#pinning-settings > summary');
+      assert.equal(await popup.locator('#pinning-token').inputValue(), '');
+      assert.equal(await popup.locator('#pinning-endpoint').inputValue(), 'https://pin.example.org/psa');
+      await activate(popup, '#remove-pinning');
+      await popup.waitForFunction(() => document.querySelector('#pinning-state')?.textContent?.includes('settings removed'));
+      assert.deepEqual(await successful('PINNING_CONFIG'), {endpoint: null, configured: false});
+      assert.equal(await popup.locator('#pinning-token').inputValue(), '');
+      assert.equal(publicRequests.length, beforePinningRequests, 'Configuration does not contact any service');
       await activate(popup, '#manage');
       await popup.waitForFunction(() => document.querySelectorAll('#library-list .item').length === 2);
       await activate(popup, '#done');

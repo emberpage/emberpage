@@ -119,7 +119,7 @@
       "id": "pinning-configuration",
       "title": "Safe optional BYOK configuration",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "docs/DEVELOPMENT.md:35",
       "acceptance": "User configures optional HTTPS endpoint/token; credentials never enter metadata/logs; no bundled key, mandatory account or weakened permissions."
     },

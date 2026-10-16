@@ -24,6 +24,34 @@ async function changeContributionPolicy() {
 }
 selectedContribution.addEventListener('change', () => {void changeContributionPolicy();});
 
+const pinningEndpoint = control('#pinning-endpoint', 'input');
+const pinningToken = control('#pinning-token', 'input');
+function showPinning(config: {endpoint: string | null; configured: boolean}) {
+  pinningEndpoint.value = config.endpoint ?? '';
+  pinningToken.value = '';
+  $('#pinning-state').textContent = config.configured ? 'Token saved. Enter a fresh token to replace settings.' : 'No pinning service configured.';
+  buttonAt('#remove-pinning').disabled = !config.configured;
+}
+async function changePinning(remove = false) {
+  buttonAt('#save-pinning').disabled = true;
+  buttonAt('#remove-pinning').disabled = true;
+  try {
+    const fields = {endpoint: pinningEndpoint.value, token: pinningToken.value};
+    pinningToken.value = '';
+    showPinning(remove ? await send('REMOVE_PINNING') : await send('SAVE_PINNING', fields));
+    $('#pinning-state').textContent = remove ? 'Pinning settings removed.' : 'Settings saved locally. No service contacted or articles backed up.';
+  } catch {
+    $('#pinning-state').textContent = 'Pinning settings could not be changed. Check the endpoint and enter a fresh token, or remove settings.';
+    buttonAt('#remove-pinning').disabled = false;
+  } finally {pinningToken.value = ''; buttonAt('#save-pinning').disabled = false;}
+}
+control('#pinning-form', 'form').addEventListener('submit', event => {event.preventDefault(); void changePinning();});
+buttonAt('#remove-pinning').addEventListener('click', () => {void changePinning(true);});
+$('#pinning-settings').addEventListener('toggle', () => {if (!control('#pinning-settings', 'details').open) pinningToken.value = '';});
+$('#options').addEventListener('toggle', () => {if (!control('#options', 'details').open) pinningToken.value = '';});
+control('#pinning-form', 'form').addEventListener('invalid', () => {pinningToken.value = '';}, true);
+window.addEventListener('pagehide', () => {pinningToken.value = '';});
+
 async function init() {
   const stored: unknown = await chrome.storage.local.get('accepted');
   const accepted = !!stored && typeof stored === 'object' && 'accepted' in stored && stored.accepted === true;
@@ -46,6 +74,8 @@ async function init() {
   buttonAt('#browse').disabled = !supported;
   if (supported) renderCatalog(await send('LOCAL_CATALOG', { url: currentTab?.url }));
   await library();
+  try {showPinning(await send('PINNING_CONFIG'));}
+  catch {$('#pinning-state').textContent = 'Pinning settings could not be loaded. Remove them or enter a fresh token.'; buttonAt('#remove-pinning').disabled = false;}
   try {showContributionPolicy(await send('CONTRIBUTION_POLICY'));}
   catch (error) {showContributionPolicy(null); status(errorMessage(error), true);}
   selectedContribution.disabled = false;

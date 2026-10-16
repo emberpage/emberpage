@@ -10,6 +10,8 @@ import { ArticleArchive } from "./application/archive.ts";
 import { createCaptureModule } from "./platform/capture.ts";
 import { installationIdentity } from "./platform/identity.ts";
 import { createArticleInspector } from "./platform/inspection.ts";
+import {PinningSettings} from './platform/pinning.ts';
+import {PinningEndpoint, PinningToken} from './domain/pinning.ts';
 import { ensureOffscreen } from './platform/offscreen-document.ts';
 
 class BackgroundError extends Schema.TaggedError<BackgroundError>()(
@@ -34,6 +36,9 @@ const command = <const A extends string>(action: A) => ({
 const id = Schema.String;
 const messageSchema = Schema.Union([
   Schema.Struct(command("ACCEPT")),
+  Schema.Struct(command("PINNING_CONFIG")),
+  Schema.Struct({...command("SAVE_PINNING"), endpoint: PinningEndpoint, token: PinningToken}),
+  Schema.Struct(command("REMOVE_PINNING")),
   Schema.Struct({ ...command("CAPTURE"), tabId: Schema.Int }),
   Schema.Struct({ ...command("SAVE_PAGE"), tabId: Schema.Int }),
   Schema.Struct({
@@ -73,6 +78,14 @@ const messageSchema = Schema.Union([
 type Message = typeof messageSchema.Type;
 /** WXT calls this explicitly; importing workflows never registers Chrome listeners. */
 export function startBackground() {
+  let storageReady: Promise<boolean> | undefined;
+  const restrictStorage = () => storageReady ??= Effect.runPromise(io(() => chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}))
+    .pipe(Effect.match({onFailure: () => false, onSuccess: () => true}))).then(ready => {
+      if (!ready) storageReady = undefined;
+      return ready;
+    });
+  void restrictStorage();
+  const pinning = new PinningSettings();
   const inspect = createArticleInspector();
   const mesh = new BrowserMeshClient();
   const contributions = new IpfsReservations();
@@ -114,8 +127,12 @@ export function startBackground() {
     if (!accepted)
       return yield* reject("Open Ember Page before saving or sharing.");
     switch (message.action) {
+      case "PINNING_CONFIG": return yield* pinning.readEffect();
+      case "SAVE_PINNING": return yield* pinning.saveEffect(message);
+      case "REMOVE_PINNING": return yield* pinning.removeEffect();
       case "CAPTURE":
       case "SAVE_PAGE":
+        if (!(yield* io(restrictStorage))) return yield* reject("Browser storage access could not be restricted. Reopen Ember Page before capturing articles.");
         return yield* capture.captureEffect(message.tabId, {
           preview: message.action === "CAPTURE",
         });

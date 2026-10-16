@@ -8,6 +8,8 @@ import { JSDOM } from 'jsdom';
 void test('Popup saves and finds only the current page; full archive requires Manage', async (t) => {
   const dom = new JSDOM(await readFile(new URL('../entrypoints/popup.html', import.meta.url), 'utf8'));
   const previousDocument = globalThis.document;
+  const previousWindow = globalThis.window;
+  Object.defineProperty(globalThis, 'window', {configurable: true, value: dom.window});
   const previousChrome = globalThis.chrome;
   const permissionRequests: chrome.permissions.Permissions[] = [];
   const calls: {action: string; tabId?: number; url?: string}[] = [];
@@ -22,11 +24,12 @@ void test('Popup saves and finds only the current page; full archive requires Ma
     runtime: { sendMessage(message: {action: string; tabId?: number; url?: string}) {
       calls.push(message);
       if (message.action === 'CLEAR' || message.action === 'DELETE') records = [];
-      return Promise.resolve({ ok: true, data: message.action === 'CATALOG' ? { entries: [] } : message.action === 'LIBRARY' ? records : [] });
+      return Promise.resolve({ ok: true, data: message.action === 'PINNING_CONFIG' ? {endpoint: null, configured: false} : message.action === 'CATALOG' ? { entries: [] } : message.action === 'LIBRARY' ? records : [] });
     } }
   }});
   t.after(() => {
     globalThis.document = previousDocument;
+    Object.defineProperty(globalThis, 'window', {configurable: true, value: previousWindow});
     Object.defineProperty(globalThis, 'chrome', { configurable: true, writable: true, value: previousChrome });
     dom.window.close();
   });
@@ -39,6 +42,9 @@ void test('Popup saves and finds only the current page; full archive requires Ma
   assert.equal(calls.length, 0, 'No lookup starts before the selected URL is known');
   ready([{ id: 77, url: 'https://example.org/article', title: 'Selected article' }]);
   await new Promise(setImmediate);
+  control('#pinning-token', 'input').value = 'synthetic-fixture-token';
+  dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+  assert.equal(control('#pinning-token', 'input').value, '', 'Page close clears entered credentials');
   assert.equal(capture.disabled, false);
   assert.equal(element('#page-title').textContent, 'Selected article');
   capture.click();

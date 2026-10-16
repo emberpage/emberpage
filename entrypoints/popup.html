@@ -17,6 +17,20 @@
           <button id="manage" class="text-button">Manage saved articles</button>
           <label><input id="selected-contribution" type="checkbox" disabled /> Contribute selected public copies</label>
           <p class="quiet">When you open a public copy, keep it available through IPFS and publish a mirror listing. Peers may see your IP address. Private saves stay private.</p>
+          <details id="pinning-settings" class="archive-about">
+            <summary>Optional IPFS pinning service</summary>
+            <form id="pinning-form">
+              <p class="quiet">Save your service's standard IPFS Pinning API settings on this device. This does not contact the service or back up articles yet.</p>
+              <label for="pinning-endpoint">HTTPS API endpoint</label>
+              <input id="pinning-endpoint" type="url" maxlength="2048" placeholder="https://provider.org/api" autocomplete="off" required />
+              <label for="pinning-token">API token</label>
+              <input id="pinning-token" type="password" maxlength="4096" autocomplete="off" required />
+              <p id="pinning-state" class="quiet" role="status">No pinning service configured.</p>
+              <p class="quiet">A fresh token is required each time you save. It is kept in local extension storage, not encrypted by Ember Page. Normal browser sharing needs no account.</p>
+              <button id="save-pinning" type="submit" class="text-button">Save settings</button>
+              <button id="remove-pinning" type="button" class="text-button" disabled>Remove settings</button>
+            </form>
+          </details>
           <button id="pause-contribution" class="text-button">Pause contribution</button>
           <details id="reset-contributions" class="archive-about">
             <summary>Reset contributions</summary>
