@@ -98,10 +98,11 @@ function fixture(
     clearPinsEffect: options.clearPinsEffect ?? (() => Effect.sync(() => {retained.clear();})),
     pinEffect:
       options.pinEffect ??
-      ((copy) =>
+      ((copy, intent = 'explicit') =>
         Effect.sync(() => {
           calls.push('pin');
-          disabled.delete(copy.blobHash);
+          if (intent === 'automatic' && disabled.has(copy.blobHash)) throw BoundaryError.from(new Error('File is OFF'));
+          if (intent === 'explicit') disabled.delete(copy.blobHash);
           retained.set(copy.blobHash, {blobHash: copy.blobHash, size: copy.size});
           return {
             cid: cidFor(copy),
@@ -176,7 +177,7 @@ function fixture(
     votes: new VoteLedger(database()),
     inspect: options.inspect ?? inspectArticle
   });
-  return { archive, controls, calls, writer, reader, receipts, retained };
+  return { archive, controls, calls, writer, reader, receipts, retained, disabled };
 }
 
 await test('private cache never calls the network and remains readable beyond24h', () =>
@@ -1140,4 +1141,212 @@ await test('successful file stop releases only that exact payload from archive e
   await Effect.runPromise(f.archive.saveEffect(article('private new')));
   assert.equal(await f.writer.getRecord(first.copyId), null);
   assert.equal((await f.writer.getRecord(other.copyId))?.meshRetained, true);
+});
+
+await test('selected public copies contribute only after explicit future-copy consent; reads and private copies stay inert', async () => {
+  const f = fixture();
+  const publicCopy = await f.writer.saveRecord(await encodeArticle(article('selected public')), {shared: true});
+  const privateCopy = await f.writer.saveRecord(await encodeArticle(article('selected private')));
+  assert.equal(await Effect.runPromise(f.archive.contributionPolicyEffect()), false);
+  assert.equal(await Effect.runPromise(f.archive.autoContributeEffect(publicCopy.blobHash)), null);
+  assert.deepEqual(f.calls, []);
+  await Effect.runPromise(f.archive.contributionPolicyEffect(true));
+  await Effect.runPromise(f.archive.readEffect(publicCopy.blobHash));
+  await Effect.runPromise(f.archive.localCatalogEffect(publicCopy.article.url));
+  assert.equal(await Effect.runPromise(f.archive.autoContributeEffect(privateCopy.blobHash)), null);
+  assert.deepEqual(f.calls, []);
+  assert.equal((await Effect.runPromise(f.archive.autoContributeEffect(publicCopy.blobHash)))?.shared, true);
+  assert.deepEqual(f.calls, ['pin', 'listing']);
+  await Effect.runPromise(f.archive.stopFileEffect(publicCopy.blobHash));
+  assert.equal(await Effect.runPromise(f.archive.autoContributeEffect(publicCopy.blobHash)), null);
+  assert.equal(f.disabled.has(publicCopy.blobHash), true);
+  await Effect.runPromise(f.archive.pauseEffect());
+  assert.equal(await f.writer.selectedContribution(), false);
+});
+await test('global off joins an owned automatic pin finalizer before pausing and prevents late publication', async () => {
+  const started = Deferred.makeUnsafe<void>();
+  const cleanup = Deferred.makeUnsafe<void>();
+  const cleanupStarted = Deferred.makeUnsafe<void>();
+  const f = fixture({pinEffect: () => Effect.acquireUseRelease(
+    Deferred.succeed(started, undefined), () => Effect.never,
+    () => Effect.gen(function* () {yield* Deferred.succeed(cleanupStarted, undefined); yield* Deferred.await(cleanup);})
+  )});
+  const publicCopy = await f.writer.saveRecord(await encodeArticle(article('cancellable automatic')), {shared: true});
+  await f.writer.selectedContribution(true);
+  const auto = Effect.runPromise(f.archive.autoContributeEffect(publicCopy.blobHash));
+  const interrupted = assert.rejects(auto);
+  await Effect.runPromise(Deferred.await(started));
+  const stopped = Effect.runPromise(f.archive.pauseEffect());
+  await Effect.runPromise(Deferred.await(cleanupStarted));
+  assert.equal(await f.writer.selectedContribution(), false);
+  assert.equal(f.calls.includes('pause'), false);
+  await assert.rejects(Effect.runPromise(f.archive.contributionPolicyEffect(true)), /Wait for contribution to stop/);
+  await Effect.runPromise(Deferred.succeed(cleanup, undefined));
+  await stopped;
+  await interrupted;
+  assert.deepEqual(f.calls, ['pause']);
+  assert.equal((await f.writer.getRecord(publicCopy.blobHash))?.shared, true);
+});
+await test('future-copy consent persists strictly, defaults false and fails closed on malformed metadata', async () => {
+  const name = crypto.randomUUID();
+  const first = new LocalVault({name, indexedDB});
+  assert.equal(await first.selectedContribution(), false);
+  await first.selectedContribution(true);
+  assert.equal(await new LocalVault({name, indexedDB}).selectedContribution(), true);
+  const db = await first.store.open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('migration', 'readwrite');
+    tx.objectStore('migration').put('true', 'selected-public-contribution');
+    tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture policy metadata write aborted'));
+  });
+  await assert.rejects(first.selectedContribution(), /could not be saved or read/);
+  await first.selectedContribution(false);
+  assert.equal(await first.selectedContribution(), false);
+});
+await test('a failed durable global-off write still attempts physical pause and reports uncertainty', async () => {
+  const f = fixture();
+  Object.defineProperty(f.writer, 'selectedContribution', {value: () => Promise.reject(new Error('Policy disk failure'))});
+  await assert.rejects(Effect.runPromise(f.archive.pauseEffect()), /could not be disabled durably/);
+  assert.deepEqual(f.calls, ['pause']);
+});
+await test('automatic contribution preserves another exact variant pending receipt and returns a readable warning', async () => {
+  const f = fixture();
+  const a = await f.writer.saveRecord(await encodeArticle(article('same public content')), {shared: true});
+  const b = await f.writer.saveRecord(await encodeArticle({...a.article, capturedAt: a.article.capturedAt + 1}), {shared: true});
+  await f.writer.selectedContribution(true);
+  const receipt = await f.receipts.put({copyId: a.blobHash, contentHash: a.contentHash, blobHash: a.blobHash, size: a.size, pinned: false});
+  const result = await Effect.runPromise(f.archive.autoContributeEffect(b.blobHash));
+  assert.match(result?.shareError ?? '', /other pending file/);
+  assert.deepEqual(await f.receipts.get(a.contentHash), receipt);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual((await f.writer.getRecord(b.blobHash))?.bytes, b.bytes);
+});
+await test('cancel selected automatic work joins cleanup without changing global or file consent', async () => {
+  const started = Deferred.makeUnsafe<void>();
+  let finalized = false;
+  const f = fixture({pinEffect: () => Effect.acquireUseRelease(Deferred.succeed(started, undefined), () => Effect.never,
+    () => Effect.sync(() => {finalized = true;}))});
+  const copy = await f.writer.saveRecord(await encodeArticle(article('cancel selected public')), {shared: true});
+  await f.writer.selectedContribution(true);
+  const requestId = crypto.randomUUID();
+  const automatic = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash, requestId));
+  const rejected = assert.rejects(automatic);
+  await Effect.runPromise(Deferred.await(started));
+  await Effect.runPromise(f.archive.cancelAutoEffect(copy.blobHash, crypto.randomUUID()));
+  assert.equal(finalized, false, 'A stale or unrelated reader cannot cancel the current selected action');
+  await Effect.runPromise(f.archive.cancelAutoEffect(copy.blobHash, requestId));
+  await rejected;
+  assert.equal(finalized, true);
+  assert.equal(await f.writer.selectedContribution(), true);
+  assert.equal(f.disabled.has(copy.blobHash), false);
+  assert.deepEqual(f.calls, []);
+});
+await test('delayed ON followed by OFF cannot overwrite a newer explicit ON after the stop completes', async () => {
+  const f = fixture();
+  const store = f.writer.selectedContribution.bind(f.writer);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let first = true;
+  Object.defineProperty(f.writer, 'selectedContribution', {value: async (enabled?: boolean) => {
+    if (enabled === true && first) {first = false; started.resolve(); await release.promise;}
+    return store(enabled);
+  }});
+  const on = Effect.runPromise(f.archive.contributionPolicyEffect(true));
+  const obsolete = assert.rejects(on, /paused while/);
+  await started.promise;
+  const off = Effect.runPromise(f.archive.pauseEffect());
+  await assert.rejects(Effect.runPromise(f.archive.contributionPolicyEffect(true)), /Wait for contribution to stop/);
+  release.resolve();
+  await obsolete;
+  await off;
+  assert.equal(await store(), false);
+  await Effect.runPromise(f.archive.contributionPolicyEffect(true));
+  assert.equal(await store(), true);
+});
+await test('a selected lookup spanning global off-on or file stop cannot adopt the newer contribution intent', async () => {
+  for (const action of ['global', 'file'] as const) {
+    const f = fixture();
+    const copy = await f.writer.saveRecord(await encodeArticle(article(`delayed selected ${action}`)), {shared: true});
+    await f.writer.selectedContribution(true);
+    const lookup = f.writer.getRecord.bind(f.writer);
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    let first = true;
+    Object.defineProperty(f.writer, 'getRecord', {value: async (id: string) => {
+      if (first) {first = false; started.resolve(); await release.promise;}
+      return lookup(id);
+    }});
+    const automatic = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash));
+    await started.promise;
+    if (action === 'global') {
+      await Effect.runPromise(f.archive.pauseEffect());
+      await Effect.runPromise(f.archive.contributionPolicyEffect(true));
+    } else await Effect.runPromise(f.archive.stopFileEffect(copy.blobHash));
+    release.resolve();
+    assert.match((await automatic)?.shareError ?? '', /changed while/);
+    assert.equal(f.calls.includes('pin'), false);
+    assert.equal(f.calls.includes('listing'), false);
+  }
+});
+await test('concurrent selected opens of the same exact file share one owned contribution', async () => {
+  const started = Deferred.makeUnsafe<void>(), release = Deferred.makeUnsafe<void>();
+  let pins = 0;
+  const f = fixture({pinEffect: copy => Effect.gen(function* () {
+    pins++;
+    yield* Deferred.succeed(started, undefined);
+    yield* Deferred.await(release);
+    return {blobHash: copy.blobHash, size: copy.size, cid: cidFor(copy), routes};
+  })});
+  const copy = await f.writer.saveRecord(await encodeArticle(article('coalesced selected')), {shared: true});
+  await f.writer.selectedContribution(true);
+  const a = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash));
+  await Effect.runPromise(Deferred.await(started));
+  const b = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await Effect.runPromise(Deferred.succeed(release, undefined));
+  assert.equal((await a)?.cid, (await b)?.cid);
+  assert.equal(pins, 1);
+  assert.equal(f.calls.filter(call => call === 'listing').length, 1);
+});
+await test('an interrupted coalesced waiter cannot hide its owners automatic job from global stop', async () => {
+  const started = Deferred.makeUnsafe<void>(), cleanupStarted = Deferred.makeUnsafe<void>(), cleanup = Deferred.makeUnsafe<void>();
+  const f = fixture({pinEffect: () => Effect.acquireUseRelease(Deferred.succeed(started, undefined), () => Effect.never,
+    () => Effect.gen(function* () {yield* Deferred.succeed(cleanupStarted, undefined); yield* Deferred.await(cleanup);}))});
+  const copy = await f.writer.saveRecord(await encodeArticle(article('owned coalesced automatic')), {shared: true});
+  await f.writer.selectedContribution(true);
+  const owner = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash));
+  const ownerRejected = assert.rejects(owner);
+  await Effect.runPromise(Deferred.await(started));
+  const controller = new AbortController();
+  const waiter = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash), {signal: controller.signal});
+  const waiterRejected = assert.rejects(waiter);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  controller.abort();
+  await waiterRejected;
+  const paused = Effect.runPromise(f.archive.pauseEffect());
+  await Effect.runPromise(Deferred.await(cleanupStarted));
+  assert.equal(f.calls.includes('pause'), false, 'Physical pause waits for the registered owner native cleanup');
+  await Effect.runPromise(Deferred.succeed(cleanup, undefined));
+  await paused;
+  await ownerRejected;
+  assert.deepEqual(f.calls, ['pause']);
+});
+await test('global off during an awaited policy read rejects admission before spawning automatic work', async () => {
+  const f = fixture();
+  const copy = await f.writer.saveRecord(await encodeArticle(article('policy admission race')), {shared: true});
+  const store = f.writer.selectedContribution.bind(f.writer);
+  await store(true);
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let first = true;
+  Object.defineProperty(f.writer, 'selectedContribution', {value: async (enabled?: boolean) => {
+    const value = await store(enabled);
+    if (enabled === undefined && first) {first = false; started.resolve(); await release.promise;}
+    return value;
+  }});
+  const auto = Effect.runPromise(f.archive.autoContributeEffect(copy.blobHash));
+  await started.promise;
+  const pause = Effect.runPromise(f.archive.pauseEffect());
+  release.resolve();
+  assert.match((await auto)?.shareError ?? '', /changed while/);
+  await pause;
+  assert.deepEqual(f.calls, ['pause']);
+  assert.equal((await f.writer.listSummaries())[0]?.pendingShare, false);
 });

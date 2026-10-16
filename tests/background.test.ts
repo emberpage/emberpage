@@ -130,6 +130,12 @@ await test('sealed preview saves privately withoutnetwork and opening the copy i
   assert.equal(Schema.decodeUnknownSync(Schema.Struct({article:Schema.Struct({title:Schema.String})}))(read.data).article.title,article.title);
   await message('OPEN_COPY', { id: savedCopy.contentHash });
   assert.equal(opened.length, 2);
+  assert.equal(new URL(opened[0]?.url ?? '').searchParams.has('selected'), false, 'Capture opens without selected-public contribution intent');
+  assert.match(new URL(opened[1]?.url ?? '').searchParams.get('selected') ?? '', /^[a-f0-9-]{36}$/, 'Only OPEN_COPY adds a one-use selected action identity');
+  assert.equal((await message('AUTO_CONTRIBUTE', {id: savedCopy.contentHash, selectionId: 'invalid'})).ok, false);
+  assert.equal((await message('AUTO_CONTRIBUTE', {id: savedCopy.contentHash, selectionId: crypto.randomUUID()}, {...sender, url: article.url})).ok, false);
+  assert.equal((await message('AUTO_CONTRIBUTE', {id: savedCopy.contentHash, selectionId: crypto.randomUUID()})).data, null, 'Private saved copy never contributes automatically');
+  assert.equal(networkCalls, 0);
   assert.deepEqual((await message('LOCAL_CATALOG', {url:article.url})).data, []);
 });
 await test('page scripts cannot request screenshots outside an authorized capture session', async () => {

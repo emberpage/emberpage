@@ -6,6 +6,24 @@ const $ = element;
 const buttonAt = (selector: string) => control(selector, 'button');
 let currentTab: chrome.tabs.Tab | undefined;
 let managing = false;
+const selectedContribution = control('#selected-contribution', 'input');
+function showContributionPolicy(enabled: boolean | null) {
+  selectedContribution.indeterminate = enabled === null;
+  selectedContribution.checked = enabled === true;
+}
+async function changeContributionPolicy() {
+  selectedContribution.disabled = true;
+  try {
+    const enabled = await send('CONTRIBUTION_POLICY', {enabled: selectedContribution.checked});
+    showContributionPolicy(enabled);
+    status(enabled ? 'Selected public copies will contribute when you open them. Private saves stay private.' : 'Contribution paused. Saved copies stay on this device.');
+  } catch (error) {
+    showContributionPolicy(null);
+    status(errorMessage(error), true);
+  } finally {selectedContribution.disabled = false;}
+}
+selectedContribution.addEventListener('change', () => {void changeContributionPolicy();});
+
 async function init() {
   const stored: unknown = await chrome.storage.local.get('accepted');
   const accepted = !!stored && typeof stored === 'object' && 'accepted' in stored && stored.accepted === true;
@@ -28,6 +46,9 @@ async function init() {
   buttonAt('#browse').disabled = !supported;
   if (supported) renderCatalog(await send('LOCAL_CATALOG', { url: currentTab?.url }));
   await library();
+  try {showContributionPolicy(await send('CONTRIBUTION_POLICY'));}
+  catch (error) {showContributionPolicy(null); status(errorMessage(error), true);}
+  selectedContribution.disabled = false;
 }
 function selectView(view: string) {
   for (const name of ['read', 'library']) $(`#${name}-view`).hidden = name !== view;
@@ -202,7 +223,9 @@ function focusLibrary() {
 }
 buttonAt('#clear').addEventListener('click', () =>
   void busy(buttonAt('#clear'), async () => {
+    showContributionPolicy(null);
     await send('CLEAR');
+    showContributionPolicy(false);
     managing = false;
     selectView('library');
     await library();
@@ -218,7 +241,9 @@ init().catch((error) => status(errorMessage(error), true));
 
 buttonAt('#pause-contribution').addEventListener('click', () =>
   void busy(buttonAt('#pause-contribution'), async () => {
+    showContributionPolicy(null);
     await send('STOP_MESH');
+    showContributionPolicy(false);
     control('#options', 'details').open = false;
     control('#options > summary', 'summary').focus();
     status('Contribution paused. Saved copies stay on this device.');
@@ -232,7 +257,9 @@ buttonAt('#confirm-reset').addEventListener('click', () =>
   void busy(buttonAt('#confirm-reset'), async () => {
     buttonAt('#cancel-reset').disabled = true;
     try {
+      showContributionPolicy(null);
       await send('RESET_CONTRIBUTIONS');
+      showContributionPolicy(false);
       await library();
       control('#reset-contributions', 'details').open = false;
       control('#options', 'details').open = false;

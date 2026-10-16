@@ -669,6 +669,80 @@ const scenarios = [
         /Rating sent/
       );
       await browser().setOffline(false);
+      assert.equal(new URL(reading.url()).searchParams.has('selected'), false, 'Selected-open intent is removed before reader rendering');
+      assert.equal(await successful('CONTRIBUTION_POLICY'), false, 'Legacy mesh state does not enable future selected copies');
+      record('Native global opt-in/off with keyboard. AUTO RPC rejection below is synthetic; it checks readable DOM before replying and sends no PIN/listing.');
+      await activate(popup, '#options > summary');
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await popup.emulateMedia({colorScheme});
+        await popup.screenshot({path: `artifacts/selected-contribution-off-${colorScheme}.png`, fullPage: true});
+      }
+      await popup.locator('#selected-contribution').focus();
+      await popup.keyboard.press('Space');
+      await popup.getByText('Selected public copies will contribute when you open them. Private saves stay private.', {exact: true}).waitFor();
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await popup.emulateMedia({colorScheme});
+        await popup.screenshot({path: `artifacts/selected-contribution-on-${colorScheme}.png`, fullPage: true});
+      }
+      await popup.emulateMedia({colorScheme: 'light'});
+      assert.equal(await successful('CONTRIBUTION_POLICY'), true);
+      await browser().addInitScript(() => {
+        if (!location.pathname.endsWith('/reader.html')) return;
+        Reflect.set(window, '__emberAutomaticCalls', 0);
+        Reflect.set(window, '__emberAutomaticCancels', 0);
+        const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+        Object.defineProperty(chrome.runtime, 'sendMessage', {configurable: true, value(message: {action?: string}) {
+          if (message.action === 'CANCEL_AUTO') Reflect.set(window, '__emberAutomaticCancels', Number(Reflect.get(window, '__emberAutomaticCancels')) + 1);
+          if (message.action === 'AUTO_CONTRIBUTE') {
+            Reflect.set(window, '__emberAutomaticCalls', Number(Reflect.get(window, '__emberAutomaticCalls')) + 1);
+            if ((document.querySelector('#article')?.textContent?.length ?? 0) < 1000) throw new Error('Automatic contribution ran before readable rendering');
+            return new Promise((resolve, reject) => {Reflect.set(window, '__emberFinishAuto', {resolve, reject});});
+          }
+          return original(message);
+        }});
+      });
+      const autoReader = await readSaved();
+      await autoReader.waitForFunction(() => Reflect.has(window, '__emberFinishAuto'));
+      await activate(autoReader, '#article-options > summary');
+      await autoReader.locator('#source').focus();
+      await autoReader.evaluate(() => window.scrollTo(0, 400));
+      const beforeAutoErrorAnchor = await autoReader.locator('#article').evaluate(node => node.getBoundingClientRect().top);
+      await autoReader.evaluate(() => {
+        const completion = Reflect.get(window, '__emberFinishAuto') as {reject(error: Error): void};
+        completion.reject(new Error('Synthetic automatic RPC rejected'));
+      });
+      await autoReader.getByText('Synthetic automatic RPC rejected Your local copy is still available.', {exact: true}).waitFor();
+      assert.equal(await autoReader.locator('#preserve-ipfs').isDisabled(), false, 'Rejected automatic request leaves explicit retry available');
+      assert.equal(await autoReader.evaluate(() => document.activeElement?.id), 'source', 'Automatic error does not steal reader focus');
+      assert.ok(Math.abs(await autoReader.locator('#article').evaluate(node => node.getBoundingClientRect().top) - beforeAutoErrorAnchor) <= 1, 'Automatic error preserves the article viewport anchor');
+      assert.equal(new URL(autoReader.url()).searchParams.has('selected'), false);
+      assert.equal(await autoReader.evaluate(() => Number(Reflect.get(window, '__emberAutomaticCalls'))), 1);
+      await autoReader.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await autoReader.evaluate(() => Number(Reflect.get(window, '__emberAutomaticCancels'))), 0, 'Completed failed automatic request clears its pagehide cancellation flag');
+      await autoReader.screenshot({path: 'artifacts/reader-auto-recovery.png', fullPage: true});
+      await autoReader.reload();
+      await autoReader.waitForFunction(() => (document.querySelector('#article')?.textContent?.length ?? 0) > 1000);
+      assert.equal(await autoReader.evaluate(() => Number(Reflect.get(window, '__emberAutomaticCalls'))), 0, 'Reload never repeats selected-open contribution');
+      record('Synthetic delayed AUTO success also preserves reader focus and scroll; no public PIN/listing.');
+      const successfulAutoReader = await readSaved();
+      await successfulAutoReader.waitForFunction(() => Reflect.has(window, '__emberFinishAuto'));
+      await activate(successfulAutoReader, '#article-options > summary');
+      await successfulAutoReader.locator('#source').focus();
+      await successfulAutoReader.evaluate(() => window.scrollTo(0, 400));
+      const beforeAutoSuccessAnchor = await successfulAutoReader.locator('#article').evaluate(node => node.getBoundingClientRect().top);
+      await successfulAutoReader.evaluate(() => {
+        const completion = Reflect.get(window, '__emberFinishAuto') as {resolve(value: unknown): void};
+        completion.resolve({ok: true, data: {shared: true, pinned: true, cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m'}});
+      });
+      await successfulAutoReader.getByText('Kept available', {exact: true}).waitFor();
+      assert.equal(await successfulAutoReader.evaluate(() => document.activeElement?.id), 'source', 'Automatic success does not steal reader focus');
+      assert.ok(Math.abs(await successfulAutoReader.locator('#article').evaluate(node => node.getBoundingClientRect().top) - beforeAutoSuccessAnchor) <= 1, 'Automatic success preserves the article viewport anchor');
+      await successfulAutoReader.screenshot({path: 'artifacts/reader-auto-quiet-success.png', fullPage: true});
+      await activate(popup, '#options > summary');
+      await popup.locator('#selected-contribution').focus();
+      await popup.keyboard.press('Space');
+      await popup.getByText('Contribution paused. Saved copies stay on this device.', {exact: true}).waitFor();
+      assert.equal(await successful('CONTRIBUTION_POLICY'), false);
       record('Synthetic successful CONTRIBUTE reply in this reader only; no PIN or public Nostr listing is sent. STOP/RESET below use real packaged background/offscreen IPC.');
       await reading.evaluate(() => {
         const original = chrome.runtime.sendMessage.bind(chrome.runtime);

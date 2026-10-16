@@ -117,7 +117,7 @@ export interface ArticleNetwork {
   disableEffect(blobHash: string): Effect.Effect<void, Error>;
   clearPinsEffect(): Effect.Effect<void, Error>;
   resetPinsEffect(): Effect.Effect<void, Error>;
-  pinEffect(copy: ArticleCopy): Effect.Effect<PinReceipt, Error>;
+  pinEffect(copy: ArticleCopy, intent: "explicit" | "automatic"): Effect.Effect<PinReceipt, Error>;
   publishListingEffect(
     copy: ArticleCopy,
     receipt: PinReceipt,

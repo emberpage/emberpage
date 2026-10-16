@@ -11,6 +11,9 @@ export interface Replies {
   CONTRIBUTE: ShareResult;
   STOP_MESH: boolean;
   STOP_FILE: boolean;
+  CANCEL_AUTO: boolean;
+  AUTO_CONTRIBUTE: ShareResult | null;
+  CONTRIBUTION_POLICY: boolean;
   RESET_CONTRIBUTIONS: boolean;
   LOCAL_CATALOG: PopularEntry[];
   CATALOG: { entries: PopularEntry[]; warning?: string };

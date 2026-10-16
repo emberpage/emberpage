@@ -55,7 +55,7 @@
       "id": "default-reseeding",
       "title": "Consent-based default reseeding",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/application/archive.ts:334",
       "acceptance": "After global contribution consent, a selected public copy explicitly opened/downloaded seeds by default; finding/validating candidate cards does not publish all candidates. Denial, restart, cancellation and per-file off preserve policy."
     },

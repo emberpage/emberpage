@@ -7,6 +7,17 @@ import { sanitizeArticle } from '../extraction/sanitize.ts';
 import { normalizeUrl } from '../domain/url.ts';
 const params = new URLSearchParams(location.search);
 let id = params.get('id');
+const selectionId = params.get('selected');
+const selected = selectionId !== null;
+let automaticInFlight = false;
+if (selected) {
+  const clean = new URL(location.href);
+  clean.searchParams.delete('selected');
+  history.replaceState(null, '', clean);
+}
+window.addEventListener('pagehide', () => {
+  if (automaticInFlight && id) void send('CANCEL_AUTO', {id, selectionId}).catch(() => {});
+});
 function showRating(rating: Rating) {
   element('#rating-summary').textContent =
     `${rating.upvotes} helpful • ${rating.downvotes} incomplete.`;
@@ -77,17 +88,18 @@ chrome.runtime.onMessage.addListener((input: unknown, sender: chrome.runtime.Mes
     : 'Contribution status could not be confirmed. Your open article remains readable.';
   element('#ipfs-status').classList.toggle('error', input.state === 'unknown');
 });
-function ipfsError(error: unknown) {
+function ipfsError(error: unknown, focus = true) {
   element('#ipfs-status').textContent = `${errorMessage(error)} Your local copy is still available.`;
   element('#ipfs-status').classList.add('error');
   preserveButton.disabled = false;
   preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
-  preserveButton.focus();
+  if (focus) preserveButton.focus();
 }
-const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
+const preserve = Effect.fn('Reader.preserve')(function* (version: number, automatic = false) {
   const keeping = sharedCopy;
-  element('#ipfs-status').textContent = 'Preserving and announcing this copy…';
-  const result = yield* sendEffect('CONTRIBUTE', { id });
+  if (!automatic) element('#ipfs-status').textContent = 'Preserving and announcing this copy…';
+  const result = yield* (automatic ? sendEffect('AUTO_CONTRIBUTE', {id, selectionId}) : sendEffect('CONTRIBUTE', {id}));
+  if (!result) {if (!removed && version === contributionVersion) preserveButton.disabled = false; return;}
   if (result.pinned && !removed) stopFile.hidden = false;
   if (result.validationError) return yield* BoundaryError.from(undefined,result.validationError);
   if (result.cid) {
@@ -117,7 +129,7 @@ const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
     element('#ipfs-status').classList.add('error');
     preserveButton.disabled = false;
     preserveButton.textContent = result.pinned ? 'Retry sharing' : (sharedCopy ? 'Keep available' : 'Share on IPFS');
-    preserveButton.focus();
+    if (!automatic) preserveButton.focus();
     return;
   }
   if (!result.shared || !result.cid) return yield* BoundaryError.from(undefined,'Sharing did not finish. Your local copy is still available.');
@@ -129,7 +141,7 @@ const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
   element('#ratings').hidden = false;
   element('#rating-options').hidden = false;
   element('#copy-note').hidden = false;
-  control('#copy-ipfs', 'button').focus();
+  if (!automatic) control('#copy-ipfs', 'button').focus();
 });
 preserveButton.addEventListener('click', () => {
   if (preserved || preserveButton.disabled) return;
@@ -186,5 +198,14 @@ const load = Effect.fn('Reader.load')(function* () {
     showRating(rating);
     element('#copy-note').hidden = !shared;
     status(params.get('notice') || '');
+    if (selected && !removed && sharedCopy) {
+      preserveButton.disabled = true;
+      const version = contributionVersion;
+      automaticInFlight = true;
+      yield* preserve(version, true).pipe(
+        Effect.catch(error => Effect.sync(() => {if (!removed && version === contributionVersion) ipfsError(error, false);})),
+        Effect.ensuring(Effect.sync(() => {automaticInFlight = false;}))
+      );
+    }
 });
 void Effect.runPromise(load()).catch((error: unknown) => status(errorMessage(error), true));

@@ -93,9 +93,10 @@ export class EmberNetwork {
   pinEffect = Effect.fn("EmberNetwork.pin")(function* (
     this: EmberNetwork,
     copy: ArticleCopy,
+    intent: "explicit" | "automatic",
   ): Effect.fn.Return<PinReceipt, NetworkError> {
     const verified = yield* io(() => decodeArticle(copy.bytes, {expected: copy, now: this.now()}));
-    yield* this.ipfs.enableEffect(verified.blobHash).pipe(Effect.mapError(failure));
+    if (intent === "explicit") yield* this.ipfs.enableEffect(verified.blobHash).pipe(Effect.mapError(failure));
     const mirror = yield* this.ipfs.mirrorEffect(verified).pipe(Effect.mapError(failure));
     if (!isSnapshotCid(mirror.cid) || !isSnapshotRoutes(mirror.routes) || mirror.size !== verified.size)
       return yield* reject("The IPFS pin receipt does not match this article.");

@@ -57,6 +57,9 @@ const messageSchema = Schema.Union([
   Schema.Struct({ ...command("READ"), id }),
   Schema.Struct({ ...command("CONTRIBUTE"), id }),
   Schema.Struct({ ...command("STOP_FILE"), id }),
+  Schema.Struct({ ...command("AUTO_CONTRIBUTE"), id, selectionId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)) }),
+  Schema.Struct({ ...command("CANCEL_AUTO"), id, selectionId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/)) }),
+  Schema.Struct({...command("CONTRIBUTION_POLICY"), enabled: Schema.optionalKey(Schema.Boolean)}),
   Schema.Struct({ ...command("OPEN_COPY"), id }),
   Schema.Struct({
     ...command("DELETE"),
@@ -82,10 +85,10 @@ export function startBackground() {
     receipts: new ShareReceipts(),
     inspect,
   });
-  const openPage = (page: string, id: string) =>
+  const openPage = (page: string, id: string, selected?: string) =>
     io(() =>
       chrome.tabs.create({
-        url: chrome.runtime.getURL(`${page}.html?id=${encodeURIComponent(id)}`),
+        url: chrome.runtime.getURL(`${page}.html?id=${encodeURIComponent(id)}${selected ? "&selected=" + selected : ""}`),
       }),
     );
 
@@ -143,12 +146,20 @@ export function startBackground() {
       case "STOP_FILE":
         yield* contributionChanged(archive.stopFileEffect(message.id), "stopped", message.id);
         return true;
+      case "CANCEL_AUTO":
+        yield* archive.cancelAutoEffect(message.id, message.selectionId);
+        return true;
+      case "AUTO_CONTRIBUTE":
+        return yield* archive.autoContributeEffect(message.id, message.selectionId);
+      case "CONTRIBUTION_POLICY":
+        return yield* message.enabled === false ? contributionChanged(archive.contributionPolicyEffect(false)) : archive.contributionPolicyEffect(message.enabled);
       case "READ":
         return yield* archive.readEffect(message.id);
-      case "OPEN_COPY":
-        yield* archive.recordEffect(message.id);
-        yield* openPage("reader", message.id);
+      case "OPEN_COPY": {
+        const selected = yield* archive.recordEffect(message.id);
+        yield* openPage("reader", selected.id ?? selected.blobHash, crypto.randomUUID());
         return true;
+      }
       case "DELETE":
         yield* message.source === "mesh"
           ? archive.removeEffect(message.id, message.source)

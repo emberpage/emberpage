@@ -1,4 +1,4 @@
-import { Deferred, Effect, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Schema, Semaphore } from "effect";
 import { normalizeUrl } from "../domain/url.ts";
 import { encodeArticle } from "../domain/article.ts";
 import { filterCandidates, rankCandidates } from "../domain/candidates.ts";
@@ -47,6 +47,7 @@ interface CopyStore {
   deleteRecord(hash: string): Promise<unknown>;
   clear(): Promise<unknown>;
   resetContributions(): Promise<unknown>;
+  selectedContribution(enabled?: boolean): Promise<boolean>;
 }
 interface ArchiveOptions {
   network: ArticleNetwork;
@@ -103,6 +104,11 @@ function discoveryCandidates(listings: Listing[]) {
 /** Owns explicit share workflows and the distinction between private and public copies. */
 export class ArticleArchive {
   readonly #network: ArchiveOptions["network"];
+  #policyEpoch = 0;
+  #admissionEpoch = 0;
+  readonly #policyGate = Semaphore.makeUnsafe(1);
+  #policyStops = 0;
+  readonly #selected = new Map<string, {fiber: Fiber.Fiber<ShareResult, Error>; requestId: string; copyId: string}>();
   readonly #contributions: ArchiveOptions["contributions"];
   readonly #copies: ArchiveOptions["copies"];
   readonly #catalog: ArchiveOptions["catalog"];
@@ -192,6 +198,7 @@ export class ArticleArchive {
   readonly #shareEffect = Effect.fn("ArticleArchive.share")(function* (
     this: ArticleArchive,
     copy: ArticleCopy,
+    automaticEpoch?: number,
   ): Effect.fn.Return<ShareResult, Error> {
     const localId = copy.id ?? copy.blobHash;
     let receipt: ShareReceipt | null = null;
@@ -201,7 +208,8 @@ export class ArticleArchive {
         ShareResult,
         Error
       > {
-        if (yield* io(() => this.#contributions.disabled(copy.blobHash)))
+        if (automaticEpoch !== undefined) yield* this.#allowAutomatic(copy, automaticEpoch);
+        if (automaticEpoch === undefined && (yield* io(() => this.#contributions.disabled(copy.blobHash))))
           yield* this.#discardShareEffect(copy);
         if (!(yield* io(() => this.#copies.setPending(localId, true))))
           return yield* rejected(
@@ -242,8 +250,9 @@ export class ArticleArchive {
           // Reserve the visible archive record before a pin can survive cancellation.
           yield* io(() => this.#copies.retainForMesh(localId));
           // Idempotent local pins refresh the live peer routes on each explicit retry.
+          if (automaticEpoch !== undefined) yield* this.#allowAutomatic(copy, automaticEpoch);
           receipt = {
-            ...(yield* this.#network.pinEffect(copy)),
+            ...(yield* this.#network.pinEffect(copy, automaticEpoch === undefined ? "explicit" : "automatic")),
             contentHash: copy.contentHash,
             copyId: localId,
             pinned: true,
@@ -253,6 +262,7 @@ export class ArticleArchive {
         }
         if (!receipt.cid) return yield* rejected("The preserved file address was not saved. Retry sharing.");
         if (!receipt.routes) return yield* rejected("The peer address was not saved. Retry sharing.");
+        if (automaticEpoch !== undefined) yield* this.#allowAutomatic(copy, automaticEpoch);
         listing = yield* this.#network.publishListingEffect(copy, {cid:receipt.cid,blobHash:receipt.blobHash,size:receipt.size,routes:receipt.routes});
         const accepted = listing;
         yield* io(() =>
@@ -467,14 +477,89 @@ export class ArticleArchive {
     return yield* this.#mutateCopy(copy.contentHash, this.#shareEffect(copy));
   });
 
-  readonly stopFileEffect = Effect.fn("ArticleArchive.stopFile")(function* (this: ArticleArchive, hash: string) {
-    const selected = yield* this.#summaryEffect(hash);
-    if (!selected) return yield* rejected("This saved copy was removed.");
-    yield* this.#mutateCopy(selected.contentHash, Effect.gen({self: this}, function* () {
-      yield* this.#network.disableEffect(selected.blobHash);
-      yield* io(() => this.#copies.releaseFromMesh(selected.blobHash));
-      yield* this.#discardShareEffect(selected);
+  readonly #allowAutomatic = Effect.fn("ArticleArchive.allowAutomatic")(function* (this: ArticleArchive, copy: ArticleCopy, epoch: number) {
+    const enabled = yield* io(() => this.#copies.selectedContribution());
+    const disabled = yield* io(() => this.#contributions.disabled(copy.blobHash));
+    if (!copy.shared || !enabled || disabled || this.#policyEpoch !== epoch)
+      return yield* rejected("Automatic contribution is off. Your saved article remains readable.");
+  });
+  readonly autoContributeEffect = Effect.fn("ArticleArchive.autoContribute")(function* (this: ArticleArchive, hash: string, requestId: string = crypto.randomUUID()): Effect.fn.Return<ShareResult | null, Error> {
+    const epoch = this.#policyEpoch, admission = this.#admissionEpoch;
+    const running = this.#selected.get(hash) ?? [...this.#selected.values()].find(active => active.copyId === hash);
+    if (running && !this.#policyStops) return yield* Fiber.join(running.fiber);
+    const copy = yield* this.recordEffect(hash);
+    if (!copy.shared) return null;
+    return yield* Effect.gen({self: this}, function* () {
+      const selected = yield* this.#policyGate.withPermit(Effect.gen({self: this}, function* () {
+        if (epoch !== this.#policyEpoch || admission !== this.#admissionEpoch || this.#policyStops)
+          return yield* rejected("Contribution changed while this copy was opening. Choose Keep available to try again.");
+        if (!(yield* io(() => this.#copies.selectedContribution())) || (yield* io(() => this.#contributions.disabled(copy.blobHash)))) return null;
+        if (epoch !== this.#policyEpoch || admission !== this.#admissionEpoch || this.#policyStops)
+          return yield* rejected("Contribution changed while this copy was opening. Choose Keep available to try again.");
+        const existing = this.#selected.get(copy.blobHash);
+        if (existing) return {fiber: existing.fiber, owner: false};
+        if (this.#selected.size >= 2) return yield* rejected("Other copies are being contributed. Choose Keep available to try later.");
+        const started = yield* Effect.forkChild(this.#mutateCopy(copy.contentHash, this.#shareEffect(copy, epoch)));
+        this.#selected.set(copy.blobHash, {fiber: started, requestId, copyId: copy.id ?? copy.blobHash});
+        return {fiber: started, owner: true};
+      }));
+      if (!selected) return null;
+      const {fiber, owner} = selected;
+      if (!owner) return yield* Fiber.join(fiber);
+      return yield* Fiber.join(fiber).pipe(Effect.ensuring(Effect.gen({self: this}, function* () {
+        yield* Fiber.interrupt(fiber);
+        if (this.#selected.get(copy.blobHash)?.fiber === fiber) this.#selected.delete(copy.blobHash);
+      })));
+    }).pipe(Effect.catch(error => Effect.succeed({contentHash: copy.contentHash, copyId: copy.id ?? copy.blobHash,
+      shared: copy.shared === true, shareError: `${error.message} Your article remains saved on this device.`})));
+  });
+  readonly cancelAutoEffect = Effect.fn("ArticleArchive.cancelAuto")(function* (this: ArticleArchive, hash: string, requestId: string) {
+    const copy = yield* this.#summaryEffect(hash);
+    const active = this.#selected.get(copy?.blobHash ?? hash);
+    if (active?.requestId === requestId) yield* Fiber.interrupt(active.fiber);
+  });
+  readonly contributionPolicyEffect = Effect.fn("ArticleArchive.contributionPolicy")(function* (this: ArticleArchive, enabled?: boolean) {
+    if (enabled === false) {yield* this.pauseEffect(); return false;}
+    if (enabled === undefined) return yield* io(() => this.#copies.selectedContribution());
+    if (this.#policyStops || this.#maintenance) return yield* rejected("Wait for contribution to stop before enabling it again.");
+    const epoch = this.#policyEpoch;
+    return yield* this.#policyGate.withPermit(Effect.gen({self: this}, function* () {
+      if (this.#policyStops || this.#maintenance) return yield* rejected("Wait for contribution to stop before enabling it again.");
+      const value = yield* io(() => this.#copies.selectedContribution(true));
+      if (epoch !== this.#policyEpoch) return yield* rejected("Contribution was paused while this preference was being saved. Enable it again when ready.");
+      return value;
     }));
+  });
+  readonly #stopContributions = Effect.fn("ArticleArchive.stopContributions")(function* (this: ArticleArchive,
+    mode: "pause" | "reset" | "clear", operation: Effect.Effect<void, Error>) {
+    this.#policyEpoch++;
+    this.#admissionEpoch++;
+    return yield* Effect.acquireUseRelease(Effect.sync(() => {this.#policyStops++;}), () => this.#policyGate.withPermit(
+      Effect.gen({self: this}, function* () {
+        const saved = yield* Effect.exit(io(() => this.#copies.selectedContribution(false)));
+        for (const {fiber} of this.#selected.values()) yield* Fiber.interrupt(fiber);
+        if (Exit.isFailure(saved)) {
+          yield* this.#network.pauseEffect();
+          return yield* new ArchiveError({cause: saved.cause,
+            message: "Automatic contribution could not be disabled durably. It may resume after restart; retry pausing."});
+        }
+        return yield* this.#maintain(mode, operation);
+      })
+    ), () => Effect.sync(() => {this.#policyStops--;})).pipe(Effect.uninterruptible);
+  });
+  readonly stopFileEffect = Effect.fn("ArticleArchive.stopFile")(function* (this: ArticleArchive, hash: string) {
+    this.#admissionEpoch++;
+    return yield* this.#policyGate.withPermit(Effect.gen({self: this}, function* () {
+      const selected = yield* this.#summaryEffect(hash);
+      if (!selected) return yield* rejected("This saved copy was removed.");
+      const automatic = this.#selected.get(selected.blobHash);
+      if (automatic) yield* Fiber.interrupt(automatic.fiber);
+      yield* this.#mutateCopy(selected.contentHash, Effect.gen({self: this}, function* () {
+        yield* this.#network.disableEffect(selected.blobHash);
+        yield* io(() => this.#copies.releaseFromMesh(selected.blobHash));
+        yield* this.#discardShareEffect(selected);
+      }));
+    })).pipe(Effect.uninterruptible);
   });
   readonly readEffect = Effect.fn("ArticleArchive.read")(function* (
     this: ArticleArchive,
@@ -570,7 +655,7 @@ export class ArticleArchive {
   readonly clearEffect = Effect.fn("ArticleArchive.clear")(function* (
     this: ArticleArchive,
   ) {
-    return yield* this.#maintain("clear", Effect.gen({self: this}, function* () {
+    return yield* this.#stopContributions("clear", Effect.gen({self: this}, function* () {
       yield* this.#network.clearPinsEffect().pipe(Effect.mapError(cleanupFailure));
       yield* io(() => this.#receipts.clear());
       yield* io(() => this.#copies.clear());
@@ -579,10 +664,10 @@ export class ArticleArchive {
   readonly pauseEffect = Effect.fn("ArticleArchive.pause")(function* (
     this: ArticleArchive,
   ) {
-    return yield* this.#maintain("pause", this.#network.pauseEffect());
+    return yield* this.#stopContributions("pause", this.#network.pauseEffect());
   });
   readonly resetContributionsEffect = Effect.fn("ArticleArchive.resetContributions")(function* (this: ArticleArchive) {
-    return yield* this.#maintain("reset", Effect.gen({self: this}, function*() {
+    return yield* this.#stopContributions("reset", Effect.gen({self: this}, function*() {
       yield* this.#network.resetPinsEffect();
       yield* io(() => this.#copies.resetContributions());
       yield* io(() => this.#receipts.clear());

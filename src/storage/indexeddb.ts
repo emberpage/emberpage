@@ -205,6 +205,22 @@ export class LocalVault {
     this.maxBytes = maxBytes;
     this.#retainedFiles = retainedFiles;
   }
+  async selectedContribution(enabled?: boolean): Promise<boolean> {
+    if (enabled !== undefined) Schema.decodeUnknownSync(Schema.Boolean)(enabled);
+    const db = await this.store.open();
+    return new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction('migration', enabled === undefined ? 'readonly' : 'readwrite', {durability: 'strict'});
+      const store = tx.objectStore('migration');
+      let value = enabled ?? false;
+      const request = enabled === undefined ? store.get('selected-public-contribution') : store.put(enabled, 'selected-public-contribution');
+      request.onsuccess = () => {
+        if (enabled !== undefined || request.result === undefined) return;
+        try {value = Schema.decodeUnknownSync(Schema.Boolean)(request.result);} catch {tx.abort();}
+      };
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('The contribution preference could not be saved or read.'));
+    });
+  }
   async #prepare() {
     if (this.store.name !== 'emberpage-articles-v1') return;
     await (this.#ready ??= this.#migrate().catch(error => {this.#ready = undefined; throw error;}));

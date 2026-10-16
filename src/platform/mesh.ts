@@ -25,6 +25,7 @@ export class BrowserMeshClient {
       return yield* BoundaryError.from(new Error('You are offline. Your saved copy is safe; try again when connected.'));
     yield* ensureOffscreen();
     const requestId = crypto.randomUUID();
+    let pending: Promise<unknown> | undefined;
     const raw: unknown = yield* Effect.tryPromise({
       try: async signal => {
         const cancel = () => {
@@ -32,11 +33,12 @@ export class BrowserMeshClient {
         };
         signal.addEventListener('abort', cancel, {once: true});
         try {
-          return await chrome.runtime.sendMessage({target: 'mesh', action, requestId, ...fields}) as unknown;
+          pending = chrome.runtime.sendMessage<unknown>({target: 'mesh', action, requestId, ...fields});
+          return await pending;
         } finally {signal.removeEventListener('abort', cancel);}
       },
       catch: cause => BoundaryError.from(cause),
-    });
+    }).pipe(Effect.onExit(() => {const waiting = pending; return waiting ? Effect.promise(() => waiting.then(() => undefined, () => undefined)) : Effect.void;}));
     const reply = yield* Schema.decodeUnknownEffect(Reply)(raw).pipe(Effect.mapError(cause => BoundaryError.from(cause)));
     if (!reply.ok) return yield* BoundaryError.from(new Error(reply.error));
     return reply.data;

@@ -1,3 +1,5 @@
+import { CID } from 'multiformats/cid';
+import { sha256 } from 'multiformats/hashes/sha2';
 import { meshRoutes } from './mesh-fixture.ts';
 import type {ArticleCopy,RatingTarget} from '../src/domain/types.ts';
 import type {Event,EventTemplate} from 'nostr-tools';
@@ -71,7 +73,7 @@ await test('sharing pins before publishing a metadata-only CID listing and retri
   });
   const mesh = new EmberNetwork({ipfs: {...unusedIpfs, mirrorEffect: () => Effect.sync(() => {pins++; return {cid, routes: meshRoutes(), uri: `ipfs://${cid}`, size: copy.size};})},
     WebSocket: network.Socket, identity: () => Promise.resolve(secret), now: () => now});
-  const receipt = await Effect.runPromise(mesh.pinEffect(copy));
+  const receipt = await Effect.runPromise(mesh.pinEffect(copy, 'explicit'));
   assert.equal((await Effect.runPromise(mesh.publishListingEffect(copy, receipt))).cid, cid);
   assert.equal((await Effect.runPromise(mesh.publishListingEffect(copy, receipt))).blobHash, copy.blobHash);
   assert.equal(pins, 1);
@@ -85,7 +87,7 @@ await test('a refused listing retry keeps the confirmed pin receipt without pinn
   const mesh = new EmberNetwork({ipfs: {...unusedIpfs, mirrorEffect: () => Effect.sync(() => {
     pins++; return {routes: meshRoutes(), cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m', uri: 'ipfs://fixture', size: copy.size};
   })}, WebSocket: transport.Socket, identity: () => Promise.resolve(secret), now: () => now});
-  const receipt = await Effect.runPromise(mesh.pinEffect(copy));
+  const receipt = await Effect.runPromise(mesh.pinEffect(copy, 'explicit'));
   await assert.rejects(Effect.runPromise(mesh.publishListingEffect(copy, receipt)), /refusal/);
   refused = false;
   assert.equal((await Effect.runPromise(mesh.publishListingEffect(copy, receipt))).blobHash, copy.blobHash);
@@ -286,4 +288,18 @@ await test('network preserves partial rating coverage with verified votes and cl
   assert.equal(second.records.length, 1);
   assert.equal(second.warning, undefined);
   assert.match(first.warning || '', /ratings.*unavailable/, 'Later refresh cannot mutate prior coverage');
+});
+
+await test('automatic pinning never clears per-file OFF intent through ENABLE', async () => {
+  const copy = await encodeArticle({url: 'https://example.org/automatic', title: 'Automatic fixture', byline: '', capturedAt: Date.now(), content: '<p>Exact public fixture.</p>'});
+  const cid = CID.createV1(0x55, await sha256.digest(copy.bytes)).toString();
+  let enables = 0;
+  const network = new EmberNetwork({identity: () => Promise.resolve(secret), ipfs: {...unusedIpfs,
+    enableEffect: () => Effect.sync(() => {enables++;}),
+    mirrorEffect: () => Effect.succeed({cid, uri: `ipfs://${cid}`, size: copy.size, routes: meshRoutes()})
+  }});
+  await Effect.runPromise(network.pinEffect(copy, 'automatic'));
+  assert.equal(enables, 0);
+  await Effect.runPromise(network.pinEffect(copy, 'explicit'));
+  assert.equal(enables, 1);
 });

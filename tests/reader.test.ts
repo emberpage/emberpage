@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 
 void test('Reader keeps votes and browser sharing explicit with recoverable network and listing failures', async (t) => {
   const dom = new JSDOM(await readFile(new URL('../entrypoints/reader.html', import.meta.url), 'utf8'), { url: 'https://extension.example/reader.html?id=snapshot' });
-  const previous = { document: globalThis.document, chrome: globalThis.chrome, location: globalThis.location };
+  const previous = { document: globalThis.document, chrome: globalThis.chrome, location: globalThis.location, window: globalThis.window, history: globalThis.history };
   const calls: { action: string; value?: number }[] = [];
   const permissionRequests: chrome.permissions.Permissions[] = [];
   let meshAvailable = false;
@@ -16,6 +16,8 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   let finishShare: ((value: unknown) => void) | undefined;
   let delayShare = false;
   globalThis.document = dom.window.document;
+  Object.defineProperty(globalThis, 'window', {configurable: true, value: dom.window});
+  Object.defineProperty(globalThis, 'history', {configurable: true, value: dom.window.history});
   Object.defineProperty(globalThis, 'location', { configurable: true, value: dom.window.location });
   Object.defineProperty(globalThis, 'chrome', { configurable: true, value: {
     permissions: { request(request: chrome.permissions.Permissions) { permissionRequests.push(request); throw new Error('Browser sharing must not request host permissions.'); } },
@@ -33,6 +35,8 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   } });
   t.after(() => {
     globalThis.document = previous.document;
+    Object.defineProperty(globalThis, 'window', {configurable: true, value: previous.window});
+    Object.defineProperty(globalThis, 'history', {configurable: true, value: previous.history});
     Object.defineProperty(globalThis, 'chrome', { configurable: true, value: previous.chrome });
     Object.defineProperty(globalThis, 'location', { configurable: true, value: previous.location });
     dom.window.close();

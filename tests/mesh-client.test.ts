@@ -60,8 +60,12 @@ await test('interrupting a mesh request cancels the corresponding offscreen oper
   const requestId = await started;
   controller.abort();
   assert.equal(await cancelled, requestId);
-  await rejected;
+  let joined = false;
+  void rejected.then(() => {joined = true;});
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(joined, false, 'Interrupted client waits for the native offscreen finalizer reply');
   finish({ok: true, data: true});
+  await rejected;
 });
 
 await test('mesh requests join pending offscreen creation even after Chrome reports its context', async () => {
