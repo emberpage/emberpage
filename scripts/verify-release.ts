@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Effect, Schema } from 'effect';
 
 const Manifest = Schema.Struct({
-  version:Schema.String,name:Schema.String,manifest_version:Schema.Number,
+  version:Schema.String,name:Schema.String,manifest_version:Schema.Number,minimum_chrome_version:Schema.String,
   action:Schema.Struct({default_title:Schema.String,default_popup:Schema.String}),
   permissions:Schema.Array(Schema.String),
   host_permissions:Schema.optionalKey(Schema.Array(Schema.String)),
@@ -25,6 +25,7 @@ await Effect.runPromise(Effect.gen(function* () {
   assert.equal(manifest.name,'Ember Page');
   assert.equal(manifest.action.default_title,'Ember Page');
   assert.equal(manifest.manifest_version,3);
+  assert(Number(manifest.minimum_chrome_version.split('.')[0]) >= 119, 'Browser mesh requires Chrome 119 or later for native Promise.withResolvers');
   assert.deepEqual([...manifest.permissions].sort(),['activeTab','offscreen','scripting','storage']);
   assert.equal(manifest.host_permissions?.length ?? 0,0);
   assert.equal(manifest.optional_host_permissions?.length ?? 0, 0);

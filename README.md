@@ -6,7 +6,7 @@ Keep articles readable when links break or pages disappear.
 
 ## Install
 
-Download and unzip the Chrome ZIP from [Releases](https://github.com/emberpage/emberpage/releases). In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the folder. Pin Ember Page in Chrome’s extensions menu. It is not in the Chrome Web Store yet.
+Use Chrome 119 or later. Download and unzip the Chrome ZIP from [Releases](https://github.com/emberpage/emberpage/releases). In `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select the folder. Pin Ember Page in Chrome’s extensions menu. It is not in the Chrome Web Store yet.
 
 ## Use
 

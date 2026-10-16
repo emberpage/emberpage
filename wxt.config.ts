@@ -9,13 +9,13 @@ const version = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({
 export default defineConfig({
   manifestVersion: 3,
   imports: false,
-  vite: () => ({ build: { target: "chrome116", sourcemap: true } }),
+  vite: () => ({ build: { target: "chrome119", sourcemap: true } }),
   manifest: {
     version,
     name: "Ember Page",
     description:
       "Keep readable article snapshots for when links break or pages disappear. Save privately by default.",
-    minimum_chrome_version: "116",
+    minimum_chrome_version: "119",
     permissions: ["activeTab", "scripting", "storage", "offscreen"],
     action: {
       default_title: "Ember Page",
