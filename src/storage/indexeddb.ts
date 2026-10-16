@@ -358,6 +358,10 @@ export class LocalVault {
   setPending(hash: string, value: boolean) {
     return this.flag(hash, 'pendingShare', value);
   }
+  resetContributions() {
+    // Recovery changes metadata only: do not decode bodies or apply LRU eviction.
+    return this.store.update(records => records.map(record => ({...record, pendingShare: false, meshRetained: false})));
+  }
   deleteRecord(hash: string) {
     return this.#update((records: StoredArticle[]) =>
       records.filter((record: StoredArticle) => record.contentHash !== hash)

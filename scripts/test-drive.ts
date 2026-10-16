@@ -656,7 +656,105 @@ const scenarios = [
     name: 'Saved removal and clear update the library',
     async run() {
       await seededSave({ title: 'Original removal fixture' });
-      await seededSave({ title: 'Original clear fixture' });
+      const downloaded = await seededSave({ title: 'Original clear fixture' });
+      const before = await popup.evaluate(async id => {
+        const [writer, reader] = await Promise.all(['emberpage-writer-v1', 'emberpage-reader-v1'].map(name => new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open(name, 1);
+          request.onupgradeneeded = () => request.result.createObjectStore('records', {keyPath: 'contentHash'});
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error ?? new Error('Fixture database failed'));
+        })));
+        if (!writer || !reader) throw new Error('Fixture vault handles missing');
+        const copy = await new Promise<Record<string, unknown>>((resolve, reject) => {
+          const tx = writer.transaction('records', 'readwrite'), request = tx.objectStore('records').get(id);
+          let value: Record<string, unknown>;
+          request.onsuccess = () => {value = request.result as Record<string, unknown>; tx.objectStore('records').delete(id);};
+          tx.oncomplete = () => resolve(value);
+          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture vault write failed'));
+        });
+        await new Promise<void>((resolve, reject) => {
+          const tx = reader.transaction('records', 'readwrite');
+          tx.objectStore('records').put({...copy, shared: true, pendingShare: true, meshRetained: true});
+          tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture reader write failed'));
+        });
+        writer.close(); reader.close();
+        for (const [name, store, keyPath, value, key] of [
+          ['emberpage-mesh-blocks-v1', 'emberpage-mesh-blocks-v1', undefined, new Uint8Array([9]), 'damaged-block-key'],
+          ['emberpage-mesh-node-v1', 'emberpage-mesh-node-v1', undefined, new Uint8Array([9]), '/damaged-pin'],
+          ['emberpage-mesh-read-budget-v1', 'records', 'id', {id: 'reads', windowStartedAt: Date.now(), availableAt: Date.now(), usedBytes: 64 * 1024 * 1024}, undefined],
+          ['emberpage-ipfs-shares-v2', 'records', 'contentHash', {...copy, bytes: undefined, pinned: true, routes: [], cid: 'invalid-fixture'}, undefined]
+        ] as const) {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {
+            const request = indexedDB.open(name, 1);
+            request.onupgradeneeded = () => request.result.createObjectStore(store, keyPath ? {keyPath} : undefined);
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error ?? new Error('Fixture database failed'));
+          });
+          await new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(store, 'readwrite'); tx.objectStore(store).put(value, key);
+            tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture derived-store write failed'));
+          }); db.close();
+        }
+        const identity = await chrome.storage.local.get('emberpageSigningKey');
+        if (!identity.emberpageSigningKey) await chrome.storage.local.set({emberpageSigningKey: '1'.repeat(64)});
+        return {identity: identity.emberpageSigningKey || '1'.repeat(64), downloadedBytes: Array.from(copy.bytes as Uint8Array)};
+      }, downloaded.contentHash);
+      const libraryBefore = await successful('LIBRARY');
+      const bodiesBefore = await Promise.all(libraryBefore.map(record => successful('READ', {id: record.contentHash})));
+      await activate(popup, '#reset-contributions > summary');
+      assert.match(await popup.locator('#reset-contributions').textContent() || '', /saved articles and identity stay/);
+      await activate(popup, '#cancel-reset');
+      assert.equal(await popup.locator('#reset-contributions').getAttribute('open'), null);
+      assert.deepEqual(await successful('LIBRARY'), libraryBefore, 'Cancel does not reset any state');
+      await activate(popup, '#reset-contributions > summary');
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await popup.emulateMedia({colorScheme});
+        await popup.screenshot({path: `artifacts/reset-confirmation-${colorScheme}.png`, fullPage: true});
+      }
+      await popup.evaluate(async () => {
+        const held = await new Promise<IDBDatabase>((resolve, reject) => {const request = indexedDB.open('emberpage-mesh-blocks-v1'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture hold failed'));});
+        Reflect.set(window, '__emberResetHeldDatabase', held);
+      });
+      await activate(popup, '#confirm-reset');
+      try {
+        await popup.waitForFunction(() => document.querySelector<HTMLButtonElement>('#cancel-reset')?.disabled === true);
+        assert.equal(await popup.locator('#confirm-reset').isDisabled(), true);
+        assert.equal(await popup.locator('#cancel-reset').isDisabled(), true);
+        await popup.locator('#cancel-reset').evaluate(node => {if (node instanceof HTMLButtonElement) node.click();});
+        assert.notEqual(await popup.locator('#reset-contributions').getAttribute('open'), null, 'Disabled Cancel does not conceal an in-progress reset');
+      } finally {
+        await popup.evaluate(() => {const held: unknown = Reflect.get(window, '__emberResetHeldDatabase'); if (held instanceof IDBDatabase) held.close(); Reflect.deleteProperty(window, '__emberResetHeldDatabase');});
+      }
+      await popup.getByText('Contributions reset. Your saved articles stay on this device. Public copies elsewhere remain.', {exact: true}).waitFor();
+      assert.equal(await popup.locator('#options > summary').evaluate(node => node === document.activeElement), true);
+      const libraryAfter = await successful('LIBRARY');
+      assert.deepEqual(libraryAfter.map(({pendingShare: _pending, ...record}) => record), libraryBefore.map(({pendingShare: _pending, ...record}) => record));
+      assert.ok(libraryAfter.every(record => !record.pendingShare));
+      const bodiesAfter = await Promise.all(libraryAfter.map(record => successful('READ', {id: record.contentHash})));
+      assert.deepEqual(bodiesAfter, bodiesBefore, 'Reset preserves both readable article bodies and historical shared status');
+      const preserved = await popup.evaluate(async id => {
+        const [readerValue, budgetValue, receipt] = await Promise.all([
+          ['emberpage-reader-v1', id] as const, ['emberpage-mesh-read-budget-v1', 'reads'] as const, ['emberpage-ipfs-shares-v2', id] as const
+        ].map(async ([name, key]) => {
+          const db = await new Promise<IDBDatabase>((resolve, reject) => {const request = indexedDB.open(name); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture read failed'));});
+          try {return await new Promise<unknown>((resolve, reject) => {const tx = db.transaction('records'), request = tx.objectStore('records').get(key); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture record read failed'));});}
+          finally {db.close();}
+        }));
+        const reader = readerValue as {bytes: Uint8Array; meshRetained: boolean};
+        const budget = budgetValue as {usedBytes: number};
+        const identity = await chrome.storage.local.get('emberpageSigningKey');
+        const names = (await indexedDB.databases()).map(db => db.name);
+        return {identity: identity.emberpageSigningKey, bytes: Array.from(reader.bytes), meshRetained: reader.meshRetained,
+          usedBytes: budget.usedBytes, noReceipt: receipt === undefined,
+          noMeshStores: !names.includes('emberpage-mesh-blocks-v1') && !names.includes('emberpage-mesh-node-v1')};
+      }, downloaded.contentHash);
+      assert.ok(preserved.identity === before.identity, 'Reset preserves the Nostr identity');
+      assert.deepEqual(preserved.bytes, before.downloadedBytes);
+      assert.equal(preserved.meshRetained, false);
+      assert.equal(preserved.usedBytes, 64 * 1024 * 1024);
+      assert.equal(preserved.noReceipt, true);
+      assert.equal(preserved.noMeshStores, true);
+      record('Keyboard reset/cancel keeps private and downloaded bodies, identity and traffic quota; clears damaged derived mesh stores and pending receipts.');
       await activate(popup, '#manage');
       await popup.locator('#library-list .item').first().waitFor();
       await popup

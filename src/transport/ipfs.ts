@@ -30,6 +30,8 @@ import type { ArticleCopy, IpfsMirror, Listing } from '../domain/types.ts';
 const io = <A>(operation: (signal: AbortSignal) => PromiseLike<A>) =>
   Effect.tryPromise({try: operation, catch: cause => BoundaryError.from(cause)});
 const reject = (message: string) => Effect.fail(BoundaryError.from(new Error(message)));
+const pauseNotSaved = (cause: unknown) => BoundaryError.from(cause,
+  'Contribution stopped for this session, but the pause could not be saved. It may resume after restart; retry pausing or resetting contributions.');
 const BYTE_LIMIT = 32 * 1024 * 1024;
 
 /** A native pin walker can inspect local blocks, never fetch or announce them. */
@@ -52,7 +54,7 @@ export class ContributedBlocks extends IDBBlockstore {
   override async open() {
     await super.open();
     this.#stored = 0;
-    for await (const pair of super.getAll()) for await (const bytes of pair.bytes) this.#stored += bytes.length;
+    for await (const pair of super.getAll()) for await (const bytes of super.get(pair.cid)) this.#stored += bytes.length;
   }
   async #mutate<A>(cid: CID, operation: () => Promise<A>): Promise<A> {
     const key = cid.multihash.bytes.join(',');
@@ -203,11 +205,21 @@ const consentStore = (): Consent => {
     set: enabled => access(async () => {await datastore.put(key, new Uint8Array([enabled ? 1 : 0]));})
   };
 };
+const resetBrowserStorage = async (): Promise<void> => {
+  await new IDBBlockstore('emberpage-mesh-blocks-v1').destroy();
+  await new IDBDatastore('emberpage-mesh-node-v1').destroy();
+};
 const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}, readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>): Promise<MeshNode> => {
   const datastore = contributing ? new IDBDatastore('emberpage-mesh-node-v1') : new MemoryDatastore();
   const blocks = contributing ? new ContributedBlocks('emberpage-mesh-blocks-v1', offline ? undefined : readBudget) : new ReceivedBlocks(download);
-  if (datastore instanceof IDBDatastore) await datastore.open();
-  if (blocks instanceof IDBBlockstore) await blocks.open();
+  const closeStores = async () => {
+    if (blocks instanceof IDBBlockstore) await blocks.close();
+    if (datastore instanceof IDBDatastore) await datastore.close();
+  };
+  try {
+    if (datastore instanceof IDBDatastore) await datastore.open();
+    if (blocks instanceof IDBBlockstore) await blocks.open();
+  } catch (error) {await closeStores(); throw error;}
   const storage = createHeliaLight({datastore, blockstore: blocks, routers: offline ? [] : [delegatedHTTPRouter({url: 'https://delegated-ipfs.dev', filterProtocols: ['transport-bitswap'], filterAddrs: ['webrtc','wss','tls']})]});
   let connectionCount = () => 0;
   const connected = offline ? undefined : withBitswap(withLibp2pLight(storage, {
@@ -230,8 +242,7 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
   const close = async () => {
     for (const connection of connected?.libp2p.getConnections() ?? []) connection.abort(new Error('Mesh session closed.'));
     await node.stop();
-    if (blocks instanceof IDBBlockstore) await blocks.close();
-    if (datastore instanceof IDBDatastore) await datastore.close();
+    await closeStores();
   };
   try {await node.start();} catch (error) {await close(); throw error;}
   return {
@@ -253,17 +264,19 @@ export class BrowserIpfs {
   readonly #consent: Consent;
   readonly #createNode: (contributing: boolean, offline?: boolean, download?: DownloadLimit) => Promise<MeshNode>;
   readonly #timeoutMs: number;
+  readonly #resetStorage: () => Promise<void>;
   #publisher: Promise<MeshNode> | undefined;
   #reads = 0;
   #maintenance = false;
   #epoch = 0;
   readonly #pending = new Map<string, Deferred.Deferred<IpfsMirror, BoundaryError>>();
-  constructor({reservations, consent, createNode, readBudget, timeoutMs = 60000}: {
+  constructor({reservations, consent, createNode, readBudget, resetStorage = resetBrowserStorage, timeoutMs = 60000}: {
     reservations: Reservations; consent?: Consent; createNode?: (contributing: boolean, offline?: boolean, download?: DownloadLimit) => Promise<MeshNode>;
-    readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>; timeoutMs?: number;
+    readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>; resetStorage?: () => Promise<void>; timeoutMs?: number;
   }) {
     this.#reservations = reservations; this.#consent = consent ?? consentStore();
     this.#createNode = createNode ?? ((contributing, offline, download) => createBrowserNode(contributing, offline, download, readBudget)); this.#timeoutMs = timeoutMs;
+    this.#resetStorage = resetStorage;
   }
   #contributor() {
     return this.#publisher ??= this.#createNode(true).catch(error => {this.#publisher = undefined; throw error;});
@@ -273,18 +286,28 @@ export class BrowserIpfs {
     const enabled = yield* io(() => this.#consent.get());
     if (enabled && epoch === this.#epoch && !this.#maintenance) yield* io(() => this.#contributor());
   });
+  readonly #closePublisher = Effect.fn('BrowserIpfs.closePublisher')(function*(this: BrowserIpfs) {
+    const node = this.#publisher;
+    if (node) yield* io(async () => (await node).close());
+    this.#publisher = undefined;
+  });
+  readonly #stop = Effect.fn('BrowserIpfs.stop')(function*(this: BrowserIpfs) {
+    const paused = yield* Effect.exit(io(() => this.#consent.set(false)));
+    yield* this.#closePublisher();
+    if (Exit.isFailure(paused)) return yield* pauseNotSaved(paused.cause);
+  });
   readonly pauseEffect = Effect.fn('BrowserIpfs.pause')(function*(this: BrowserIpfs) {
     return yield* Effect.scoped(Effect.gen({self: this}, function*() {
       yield* Effect.acquireRelease(Effect.suspend(() => this.#pending.size || this.#reads || this.#maintenance
         ? reject('Wait for the current mesh operation to finish.') : Effect.sync(() => {this.#maintenance = true; this.#epoch++;})),
         () => Effect.sync(() => {this.#maintenance = false;}));
-      yield* io(() => this.#consent.set(false));
-      const node = this.#publisher; this.#publisher = undefined;
-      if (node) yield* io(async () => (await node).close());
+      yield* this.#stop();
     })).pipe(Effect.uninterruptible);
   });
   readonly #mirror = Effect.fn('BrowserIpfs.pinSnapshot')(function*(this: BrowserIpfs, copy: ArticleCopy) {
+    const epoch = this.#epoch;
     const canonical = yield* io(() => decodeArticle(copy.bytes, {expected: copy}));
+    if (epoch !== this.#epoch || this.#maintenance) return yield* reject('Contribution stopped. Your saved copy is safe.');
     let created = false, importStarted = false;
     let importing: Promise<string> | undefined;
     let pinning: Promise<void> | undefined;
@@ -298,9 +321,14 @@ export class BrowserIpfs {
       yield* io(() => this.#reservations.reserve(canonical.blobHash, canonical.size, cid));
       yield* io(signal => (pinning = node.pin(cid, signal)));
       if (!(yield* io(() => node.isPinned(cid)))) return yield* reject('The browser node did not confirm the snapshot pin.');
+      if (epoch !== this.#epoch || this.#maintenance) return yield* reject('Contribution stopped. Your saved copy is safe.');
       yield* io(() => this.#consent.set(true));
       let routes = node.routes();
-      while (!routes.length) {yield* Effect.sleep(250); routes = node.routes();}
+      while (!routes.length) {
+        if (epoch !== this.#epoch || this.#maintenance) return yield* reject('Contribution stopped. Your saved copy is safe.');
+        yield* Effect.sleep(250); routes = node.routes();
+      }
+      if (epoch !== this.#epoch || this.#maintenance) return yield* reject('Contribution stopped. Your saved copy is safe.');
       return {cid, uri: `ipfs://${cid}`, size: canonical.size, routes};
     }).pipe(Effect.onExit(exit => Effect.gen({self: this}, function*() {
       const pendingWrite = pinning ?? importing;
@@ -311,9 +339,10 @@ export class BrowserIpfs {
   });
   readonly mirrorEffect = Effect.fn('BrowserIpfs.mirror')(function*(this: BrowserIpfs, copy: ArticleCopy) {
     const {owner, pending} = yield* Effect.sync(() => {
+      if (this.#maintenance) return {owner: false, pending: null};
       const existing = this.#pending.get(copy.blobHash);
       if (existing) return {owner: false, pending: existing};
-      if (this.#pending.size || this.#reads || this.#maintenance) return {owner: false, pending: null};
+      if (this.#pending.size || this.#reads) return {owner: false, pending: null};
       const pending = Deferred.makeUnsafe<IpfsMirror, BoundaryError>(); this.#pending.set(copy.blobHash, pending);
       return {owner: true, pending};
     });
@@ -380,9 +409,7 @@ export class BrowserIpfs {
         for (const record of selected) yield* io(() => this.#reservations.release(record.blobHash));
       }
       if (selected.length === records.length) {
-        yield* io(() => this.#consent.set(false));
-        const publisher = this.#publisher; this.#publisher = undefined;
-        if (publisher) yield* io(async () => (await publisher).close());
+        yield* this.#stop();
       }
     })).pipe(Effect.uninterruptible);
   });
@@ -391,5 +418,23 @@ export class BrowserIpfs {
   });
   readonly clearEffect = Effect.fn('BrowserIpfs.clear')(function*(this: BrowserIpfs) {
     yield* this.#remove();
+  });
+  readonly resetEffect = Effect.fn('BrowserIpfs.reset')(function*(this: BrowserIpfs) {
+    return yield* Effect.scoped(Effect.gen({self: this}, function*() {
+      yield* Effect.acquireRelease(Effect.suspend(() => this.#maintenance || this.#reads
+        ? reject('Wait for the current mesh operation to finish.') : Effect.sync(() => {this.#maintenance = true; this.#epoch++;})),
+        () => Effect.sync(() => {this.#maintenance = false;}));
+      // Pause as early as possible, but a failed write must not leave the node running.
+      yield* Effect.exit(io(() => this.#consent.set(false)));
+      // Pin finalizers join non-cancelable native writes before completing these results.
+      for (const pending of this.#pending.values())
+        yield* Effect.exit(Deferred.await(pending)).pipe(Effect.asVoid);
+      yield* this.#closePublisher();
+      // Durable confirmation follows all stale writes and physical node closure.
+      yield* io(() => this.#consent.set(false)).pipe(Effect.mapError(pauseNotSaved));
+      yield* io(() => this.#resetStorage());
+      for (const record of yield* io(() => this.#reservations.list()))
+        yield* io(() => this.#reservations.release(record.blobHash));
+    })).pipe(Effect.uninterruptible);
   });
 }

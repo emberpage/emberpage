@@ -10,6 +10,7 @@ export interface Replies {
   SAVE_PAGE: boolean;
   CONTRIBUTE: ShareResult;
   STOP_MESH: boolean;
+  RESET_CONTRIBUTIONS: boolean;
   LOCAL_CATALOG: PopularEntry[];
   CATALOG: { entries: PopularEntry[]; warning?: string };
   LIBRARY: LibraryEntry[];

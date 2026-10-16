@@ -16,6 +16,14 @@
           <button id="previewMenu" class="text-button" disabled>Preview before saving</button>
           <button id="manage" class="text-button">Manage saved articles</button>
           <button id="pause-contribution" class="text-button">Pause contribution</button>
+          <details id="reset-contributions" class="archive-about">
+            <summary>Reset contributions</summary>
+            <div>
+              <p class="quiet">Stops all contributions and removes this browser's IPFS copies. Your saved articles and identity stay. Public copies elsewhere remain.</p>
+              <button id="confirm-reset" class="text-button danger">Reset all contributions</button>
+              <button id="cancel-reset" class="text-button">Cancel</button>
+            </div>
+          </details>
           <button id="clear" class="text-button danger" hidden>Remove all saved copies</button>
           <details class="archive-about">
             <summary>About this archive</summary>

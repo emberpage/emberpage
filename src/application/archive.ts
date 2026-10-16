@@ -29,6 +29,8 @@ const failure = (cause: unknown) =>
 const io = <A>(operation: () => PromiseLike<A>) =>
   Effect.tryPromise({ try: operation, catch: failure }).pipe(Effect.uninterruptible);
 const rejected = (message: string) => Effect.fail(failure(new Error(message)));
+const cleanupFailure = (cause: Error) => new ArchiveError({cause,
+  message: `${cause.message} If cleanup keeps failing, use Options → Reset contributions. Saved articles stay; all contributions stop.`});
 type EligibleCopy = ArticleCopy & { listedAt: number };
 interface CopyStore {
   saveRecord(
@@ -43,6 +45,7 @@ interface CopyStore {
   setShared(hash: string, value: boolean, listedAt: number): Promise<unknown>;
   deleteRecord(hash: string): Promise<unknown>;
   clear(): Promise<unknown>;
+  resetContributions(): Promise<unknown>;
 }
 interface ArchiveOptions {
   network: ArticleNetwork;
@@ -108,7 +111,7 @@ export class ArticleArchive {
   readonly #receipts: ArchiveOptions["receipts"];
   readonly #inspect: ArchiveOptions["inspect"];
   readonly #activeCopies = new Set<string>();
-  #maintenance: "pause" | "clear" | null = null;
+  #maintenance: "pause" | "clear" | "reset" | null = null;
   readonly #discoveries = new Map<string, Deferred.Deferred<
     { entries: PopularEntry[]; warning: string }, Error
   >>();
@@ -143,7 +146,7 @@ export class ArticleArchive {
     }));
   });
   readonly #maintain = Effect.fn("ArticleArchive.maintain")(function* (
-    this: ArticleArchive, mode: "pause" | "clear", operation: Effect.Effect<void, Error>,
+    this: ArticleArchive, mode: "pause" | "clear" | "reset", operation: Effect.Effect<void, Error>,
   ) {
     return yield* Effect.scoped(Effect.gen({self: this}, function* () {
       yield* Effect.acquireRelease(
@@ -151,6 +154,7 @@ export class ArticleArchive {
           if (this.#maintenance || this.#activeCopies.size || this.#discoveries.size)
             throw new Error(mode === "pause"
               ? "Wait for sharing to finish before pausing contribution."
+              : mode === "reset" ? "Wait for archive operations to finish before resetting contributions."
               : "Wait for archive operations to finish before clearing copies.");
           this.#maintenance = mode;
         }, catch: failure}),
@@ -535,13 +539,13 @@ export class ArticleArchive {
         if (!records.some(record => record.blobHash === hash)) return;
         if ((yield* io(() => this.#writer.listSummaries())).some(record => record.blobHash === hash))
           return yield* rejected("Remove this contribution through its saved article.");
-        yield* this.#network.forgetEffect(hash);
+        yield* this.#network.forgetEffect(hash).pipe(Effect.mapError(cleanupFailure));
       }));
     return yield* this.#mutateCopy(hash, Effect.gen({self: this}, function* () {
       if (source === "reader")
         return yield* io(() => this.#reader.deleteRecord(hash));
       const copy = (yield* io(() => this.#writer.listSummaries())).find(record => record.contentHash === hash);
-      if (copy) yield* this.#network.forgetEffect(copy.blobHash);
+      if (copy) yield* this.#network.forgetEffect(copy.blobHash).pipe(Effect.mapError(cleanupFailure));
       yield* this.#discardShareEffect(hash);
       return yield* io(() => this.#writer.deleteRecord(hash));
     }));
@@ -550,7 +554,7 @@ export class ArticleArchive {
     this: ArticleArchive,
   ) {
     return yield* this.#maintain("clear", Effect.gen({self: this}, function* () {
-      yield* this.#network.clearPinsEffect();
+      yield* this.#network.clearPinsEffect().pipe(Effect.mapError(cleanupFailure));
       yield* io(() => this.#receipts.clear());
       yield* io(() => this.#writer.clear());
       yield* io(() => this.#reader.clear());
@@ -560,5 +564,13 @@ export class ArticleArchive {
     this: ArticleArchive,
   ) {
     return yield* this.#maintain("pause", this.#network.pauseEffect());
+  });
+  readonly resetContributionsEffect = Effect.fn("ArticleArchive.resetContributions")(function* (this: ArticleArchive) {
+    return yield* this.#maintain("reset", Effect.gen({self: this}, function*() {
+      yield* this.#network.resetPinsEffect();
+      yield* io(() => this.#writer.resetContributions());
+      yield* io(() => this.#reader.resetContributions());
+      yield* io(() => this.#receipts.clear());
+    }));
   });
 }

@@ -20,6 +20,7 @@ const Request = Schema.Union([
   Schema.Struct({action: Schema.Literal('PAUSE')}),
   Schema.Struct({action: Schema.Literal('FORGET'), blobHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))}),
   Schema.Struct({action: Schema.Literal('CLEAR')}),
+  Schema.Struct({action: Schema.Literal('RESET')}),
 ]);
 const Correlation = Schema.Struct({requestId: Schema.String.check(Schema.isPattern(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/))});
 const active = new Map<string, AbortController>();
@@ -52,6 +53,9 @@ const handle = Effect.fn('Offscreen.mesh')(function* (input: unknown) {
       return true;
     case 'CLEAR':
       yield* mesh.clearEffect();
+      return true;
+    case 'RESET':
+      yield* mesh.resetEffect();
       return true;
   }
 });

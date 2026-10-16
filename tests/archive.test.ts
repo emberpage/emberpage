@@ -56,6 +56,7 @@ function fixture(
     pinEffect?: ArticleNetwork['pinEffect'];
     pauseEffect?: ArticleNetwork['pauseEffect'];
     clearPinsEffect?: ArticleNetwork['clearPinsEffect'];
+    resetPinsEffect?: ArticleNetwork['resetPinsEffect'];
     forgetEffect?: ArticleNetwork['forgetEffect'];
     queryGate?: Deferred.Deferred<void>;
     queryStarted?: Deferred.Deferred<void>;
@@ -85,6 +86,7 @@ function fixture(
       retained.delete(hash);
       return Effect.void;
     })),
+    resetPinsEffect: options.resetPinsEffect ?? (() => Effect.sync(() => {calls.push('reset'); retained.clear();})),
     clearPinsEffect: options.clearPinsEffect ?? (() => Effect.sync(() => {retained.clear();})),
     pinEffect:
       options.pinEffect ??
@@ -779,7 +781,7 @@ await test('explicit contributor removal releases its pin and preserves the save
     const saved = yield* archive.saveEffect(article('removal'), {share: true});
     const copy = yield* archive.recordEffect(saved.contentHash);
     controls.failForget = true;
-    yield* Effect.promise(() => assert.rejects(Effect.runPromise(archive.removeEffect(saved.contentHash, 'writer')), /Pin removal failed/));
+    yield* Effect.promise(() => assert.rejects(Effect.runPromise(archive.removeEffect(saved.contentHash, 'writer')), /Pin removal failed.*Options → Reset contributions/));
     assert.equal((yield* Effect.promise(() => writer.getRecord(saved.contentHash)))?.pendingShare, true);
     assert.ok(yield* Effect.promise(() => receipts.get(saved.contentHash)));
     controls.failForget = false;
@@ -947,3 +949,89 @@ await test('partial rating coverage reaches discovery and explicit refresh, then
     assert.equal((yield* archive.browseEffect(copy.article.url)).warning, '');
     assert.equal((yield* archive.ratingsEffect(copy.contentHash)).warning, undefined);
   })));
+
+await test('reset contributions preserves every private/downloaded byte and historical sharing while canceling pending state', async () => {
+  const f = fixture();
+  const privateCopy = await encodeArticle(article('Private reset fixture'));
+  const downloaded = await encodeArticle(article('Downloaded reset fixture'));
+  await f.writer.saveRecord(privateCopy);
+  await f.reader.saveRecord(downloaded, {shared: true});
+  f.controls.failListing = true;
+  const pending = await Effect.runPromise(f.archive.saveEffect(article('Pending reset fixture'), {share: true}));
+  await f.writer.setShared(pending.contentHash, true, Date.now());
+  await f.reader.retainForMesh(downloaded.contentHash);
+  // Damaged article bytes still belong to the user and reset must not decode/evict them.
+  await f.writer.store.update(records => records.map(record => record.contentHash === privateCopy.contentHash
+    ? {...record, bytes: new Uint8Array([0])} : record));
+  const beforeWriter = await f.writer.store.update(records => records);
+  const beforeReader = await f.reader.store.update(records => records);
+  assert.ok(await f.receipts.get(pending.contentHash));
+  await Effect.runPromise(f.archive.resetContributionsEffect());
+  const afterWriter = await f.writer.store.update(records => records);
+  const afterReader = await f.reader.store.update(records => records);
+  assert.deepEqual(afterWriter, beforeWriter.map(record => ({...record, pendingShare: false, meshRetained: false})));
+  assert.deepEqual(afterReader, beforeReader.map(record => ({...record, pendingShare: false, meshRetained: false})));
+  assert.equal((await f.writer.listSummaries()).find(record => record.contentHash === pending.contentHash)?.meshRetained, undefined);
+  assert.equal(await f.receipts.get(pending.contentHash), null);
+  assert.deepEqual(f.calls, ['pin', 'listing', 'reset']);
+  assert.equal(f.retained.size, 0);
+  assert.equal((await Effect.runPromise(f.archive.readEffect(downloaded.contentHash))).article.title, downloaded.article.title);
+});
+
+await test('reset failure keeps archive recovery state and retry reconciles metadata even after mesh commit emptied its ledger', async () => {
+  let attempts = 0;
+  const f = fixture({resetPinsEffect: () => Effect.sync(() => {
+    attempts++;
+    if (attempts === 1) throw new Error('Derived mesh reset failed');
+    f.retained.clear();
+  })});
+  f.controls.failListing = true;
+  const pending = await Effect.runPromise(f.archive.saveEffect(article('Reset retry fixture'), {share: true}));
+  await assert.rejects(Effect.runPromise(f.archive.resetContributionsEffect()), /Derived mesh reset failed/);
+  assert.equal((await f.writer.getRecord(pending.contentHash))?.pendingShare, true);
+  assert.ok(await f.receipts.get(pending.contentHash));
+  const original = f.writer.resetContributions.bind(f.writer);
+  f.writer.resetContributions = () => Promise.reject(new Error('Archive flag update failed'));
+  await assert.rejects(Effect.runPromise(f.archive.resetContributionsEffect()), /Archive flag update failed/);
+  assert.equal(f.retained.size, 0);
+  assert.ok(await f.receipts.get(pending.contentHash));
+  assert.equal((await f.writer.getRecord(pending.contentHash))?.pendingShare, true);
+  f.writer.resetContributions = original;
+  await Effect.runPromise(f.archive.resetContributionsEffect());
+  const record = await f.writer.getRecord(pending.contentHash);
+  assert.equal(record?.pendingShare, false);
+  assert.equal(record?.meshRetained, false);
+  assert.equal(await f.receipts.get(pending.contentHash), null);
+  assert.equal(attempts, 3);
+  assert.deepEqual(f.calls, ['pin', 'listing']);
+});
+
+await test('reset excludes competing archive workflows and canceled reset joins final metadata cleanup', async () => {
+  const started = Deferred.makeUnsafe<void>(), gate = Deferred.makeUnsafe<void>();
+  const f = fixture({resetPinsEffect: () => Effect.gen(function*() {
+    yield* Deferred.succeed(started, undefined);
+    yield* Deferred.await(gate);
+    f.retained.clear();
+  })});
+  const saved = await Effect.runPromise(f.archive.saveEffect(article('Reset exclusion fixture')));
+  const controller = new AbortController();
+  const resetting = Effect.runPromise(f.archive.resetContributionsEffect(), {signal: controller.signal});
+  const rejected = assert.rejects(resetting);
+  await Effect.runPromise(Deferred.await(started));
+  controller.abort();
+  await assert.rejects(Effect.runPromise(f.archive.contributeEffect(saved.contentHash)), /cleanup/);
+  await assert.rejects(Effect.runPromise(f.archive.saveEffect(article('Competing save'))), /cleanup/);
+  await assert.rejects(Effect.runPromise(f.archive.browseEffect(article('Page').url)), /cleanup/);
+  await Effect.runPromise(Deferred.succeed(gate, undefined));
+  await rejected;
+  assert.equal((await f.writer.getRecord(saved.contentHash))?.pendingShare, false);
+  assert.equal((await Effect.runPromise(f.archive.saveEffect(article('After reset')))).shared, false);
+});
+
+await test('failed global unpin explains explicit reset while preserving the private article and original error cause', async () => {
+  const cause = BoundaryError.from(new Error('Native cleanup failed'));
+  const f = fixture({clearPinsEffect: () => Effect.fail(cause)});
+  const saved = await Effect.runPromise(f.archive.saveEffect(article('Preserved after cleanup failure')));
+  await assert.rejects(Effect.runPromise(f.archive.clearEffect()), /Native cleanup failed.*Options → Reset contributions/);
+  assert.equal((await Effect.runPromise(f.archive.readEffect(saved.contentHash))).article.title, 'Preserved after cleanup failure');
+});

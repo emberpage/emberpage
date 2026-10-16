@@ -111,7 +111,7 @@
       "id": "recovery",
       "title": "Cancellation and quota recovery",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/transport/ipfs.ts:274",
       "acceptance": "Failed/canceled import, pin, listing and deletion retain recoverable ownership without stranded blocks or loss of shared leaves."
     },
@@ -151,7 +151,7 @@
       "id": "usable-flows",
       "title": "Accessible packaged user flows",
       "weight": 5,
-      "implemented": true,
+      "implemented": false,
       "source": "src/pages/reader.ts:107",
       "acceptance": "Private save/share/find/read/pause/remove remain clear, keyboard usable and coherent in light/dark/narrow layouts, with honest offline/error states."
     },

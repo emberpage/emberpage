@@ -650,3 +650,207 @@ await test('shared native blocks survive removing, re-pinning and removing anoth
     }
   } finally {await node.stop(); await blocks.close(); await blocks.destroy();}
 });
+
+await test('reset joins canceled native pin writes before closing or destroying derived storage', {timeout: 3000}, async () => {
+  const f = fixture();
+  const {promise: entered, resolve: enter} = Promise.withResolvers<void>();
+  const {promise: finish, resolve: release} = Promise.withResolvers<void>();
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(),
+    resetStorage: () => {f.trace.push('reset-storage'); f.pins.clear(); return Promise.resolve();},
+    createNode: async (contributing, offline, limit) => {
+      const session = await f.factory(contributing, offline, limit);
+      return {...session, pin: async (value, signal) => {void signal; enter(); await finish; await session.pin(value);}};
+    }});
+  const pinController = new AbortController();
+  const pin = Effect.runPromise(node.mirrorEffect(copy), {signal: pinController.signal});
+  const pinRejected = assert.rejects(pin);
+  await entered;
+  pinController.abort();
+  const resetController = new AbortController();
+  const resetting = Effect.runPromise(node.resetEffect(), {signal: resetController.signal});
+  const resetRejected = assert.rejects(resetting);
+  resetController.abort();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(f.trace.includes('close'), false);
+  assert.equal(f.trace.includes('reset-storage'), false);
+  await assert.rejects(Effect.runPromise(node.mirrorEffect(copy)), /Wait for/);
+  release();
+  await Promise.all([pinRejected, resetRejected]);
+  assert.ok(f.trace.indexOf('pin') < f.trace.indexOf('close'));
+  assert.ok(f.trace.indexOf('close') < f.trace.indexOf('reset-storage'));
+  assert.deepEqual(await f.ledger.list(), []);
+  assert.equal(await f.consent.get(), false);
+  await Effect.runPromise(node.resumeEffect());
+  assert.equal(f.trace.at(-1), 'reset-storage');
+});
+
+await test('failed reset close retains the publisher handle; partial storage failure retains the ledger for retry', async () => {
+  const f = fixture();
+  let closes = 0, resets = 0;
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(),
+    resetStorage: () => {
+      resets++;
+      if (resets === 1) return Promise.reject(new Error('Node store deletion failed after block deletion'));
+      f.pins.clear(); return Promise.resolve();
+    }, createNode: async (contributing, offline, limit) => {
+      const session = await f.factory(contributing, offline, limit);
+      return {...session, close: async () => {closes++; if (closes === 1) throw new Error('Stop failed'); await session.close();}};
+    }});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  await assert.rejects(Effect.runPromise(node.resetEffect()), /Stop failed/);
+  assert.equal(resets, 0);
+  assert.equal((await f.ledger.list()).length, 1);
+  assert.equal(await f.consent.get(), false);
+  await assert.rejects(Effect.runPromise(node.resetEffect()), /Node store deletion failed/);
+  assert.equal(closes, 2);
+  assert.equal((await f.ledger.list()).length, 1);
+  await Effect.runPromise(node.resetEffect());
+  assert.equal(resets, 2);
+  assert.equal(closes, 2);
+  assert.deepEqual(await f.ledger.list(), []);
+});
+
+await test('reset joins a stale consent write and stops obsolete route discovery without restarting contribution', {timeout: 3000}, async () => {
+  const f = fixture();
+  const {promise: entered, resolve: enter} = Promise.withResolvers<void>();
+  const {promise: finish, resolve: release} = Promise.withResolvers<void>();
+  let enabled = false;
+  const consent = {get: () => Promise.resolve(enabled), set: async (value: boolean) => {
+    if (value) {enter(); await finish;}
+    enabled = value;
+  }};
+  const node = new BrowserIpfs({reservations: f.ledger, consent, readBudget: () => Promise.resolve(),
+    resetStorage: () => Promise.resolve(), createNode: async (contributing, offline, limit) => ({
+      ...await f.factory(contributing, offline, limit), routes: () => []
+    })});
+  const pin = assert.rejects(Effect.runPromise(node.mirrorEffect(copy)), /Contribution stopped/);
+  await entered;
+  const resetting = Effect.runPromise(node.resetEffect());
+  await new Promise(resolve => setTimeout(resolve, 10));
+  release();
+  await Promise.all([pin, resetting]);
+  assert.equal(enabled, false);
+  assert.deepEqual(await f.ledger.list(), []);
+  await Effect.runPromise(node.resumeEffect());
+  assert.equal(f.trace.filter(value => value === 'contributor').length, 1);
+});
+
+await test('local block recount remains available when serving quota is exhausted', async () => {
+  const name = 'recount-exhausted-' + crypto.randomUUID();
+  const first = new ContributedBlocks(name);
+  await first.open();
+  const bytes = new Uint8Array([7]);
+  const key = CID.createV1(0x55, await sha256.digest(bytes));
+  await first.put(key, bytes);
+  await first.close();
+  const reopened = new ContributedBlocks(name, () => Promise.reject(new Error('Serving quota exhausted')));
+  await reopened.open();
+  try {
+    await assert.rejects(reopened.get(key).next(), /Serving quota exhausted/);
+    await reopened.delete(key);
+    assert.equal(await reopened.has(key), false);
+  } finally {await reopened.close(); await reopened.destroy();}
+});
+
+await test('native damaged-DAG reset removes only derived mesh stores and preserves archives and durable traffic debit', {timeout: 5000}, async () => {
+  const blocks = new ContributedBlocks('emberpage-mesh-blocks-v1');
+  const datastore = new IDBDatastore('emberpage-mesh-node-v1');
+  await blocks.open(); await datastore.open();
+  const storage = createHeliaLight({blockstore: blocks, datastore, routers: []});
+  await storage.start();
+  const fs = unixfs(storage), pins = new SnapshotPins(blocks.localPins(datastore));
+  const bytes = new Uint8Array(600000).fill(7);
+  const root = await fs.addBytes(bytes, {cidVersion: 1, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})});
+  await pins.pin(root.toString(), new AbortController().signal);
+  for await (const pair of blocks.getAll()) if (pair.cid.code === 0x55) {await blocks.delete(pair.cid); break;}
+  const f = fixture();
+  await f.ledger.reserve(copy.blobHash, copy.size, root.toString());
+  await f.consent.set(true);
+  let now = 10000;
+  const traffic = new IpfsReadBudget({now: () => now, wait: milliseconds => {now += milliseconds; return Promise.resolve();}});
+  for (let n = 0; n < 32; n++) await traffic.take(2 * 1024 * 1024);
+  const archive = new IndexedRecords<{id: string; bytes: Uint8Array}>({name: 'untouched-archive-' + crypto.randomUUID(), indexedDB});
+  await archive.update(() => [{id: 'private', bytes: copy.bytes}, {id: 'downloaded', bytes: copy.bytes}]);
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(),
+    createNode: () => Promise.resolve({add: async input => (await fs.addBytes(input)).toString(), pin: (cid, signal) => pins.pin(cid, signal),
+      unpin: cid => pins.unpin(cid), isPinned: cid => pins.isPinned(cid), collect: () => storage.gc(),
+      read: (cid, signal) => fs.cat(CID.parse(cid), {signal}), routes: () => [...meshRoutes], dial: () => Promise.resolve(),
+      close: async () => {await storage.stop(); await blocks.close(); await datastore.close();}})});
+  await Effect.runPromise(node.resumeEffect());
+  await assert.rejects(Effect.runPromise(node.forgetEffect(copy.blobHash)), /No block brokers/);
+  assert.equal((await f.ledger.list()).length, 1);
+  await Effect.runPromise(node.resetEffect());
+  assert.deepEqual(await f.ledger.list(), []);
+  assert.equal(await f.consent.get(), false);
+  assert.deepEqual((await archive.get('private'))?.bytes, copy.bytes);
+  assert.deepEqual((await archive.get('downloaded'))?.bytes, copy.bytes);
+  await assert.rejects(traffic.take(1), /hourly bandwidth limit/);
+  const freshBlocks = new ContributedBlocks('emberpage-mesh-blocks-v1');
+  const freshMetadata = new IDBDatastore('emberpage-mesh-node-v1');
+  await freshBlocks.open(); await freshMetadata.open();
+  let remaining = 0;
+  for await (const pair of freshBlocks.getAll()) {void pair; remaining++;}
+  for await (const pair of freshMetadata.query({})) {void pair; remaining++;}
+  assert.equal(remaining, 0);
+  await freshBlocks.close(); await freshBlocks.destroy();
+  await freshMetadata.close(); await freshMetadata.destroy();
+});
+
+await test('failed native startup closes partially opened stores so explicit reset cannot be blocked by its own handle', {timeout: 3000}, async () => {
+  const blocks = new ContributedBlocks('emberpage-mesh-blocks-v1');
+  await blocks.open(); await blocks.close();
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open('emberpage-mesh-blocks-v1');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('Fixture DB failed'));
+  });
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction('emberpage-mesh-blocks-v1', 'readwrite');
+    tx.objectStore('emberpage-mesh-blocks-v1').put(new Uint8Array([7]), 'invalid-cid-key');
+    tx.oncomplete = () => resolve();
+    tx.onabort = tx.onerror = () => reject(tx.error ?? new Error('Fixture write failed'));
+  });
+  db.close();
+  const f = fixture();
+  await f.consent.set(true);
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve()});
+  await assert.rejects(Effect.runPromise(node.resumeEffect()));
+  await Effect.runPromise(node.resetEffect());
+  assert.equal(await f.consent.get(), false);
+});
+
+await test('failed pause persistence still closes this session and reports that a restart may resume contribution', async () => {
+  const f = fixture();
+  let failPause = false;
+  const node = new BrowserIpfs({reservations: f.ledger, readBudget: () => Promise.resolve(), createNode: f.factory,
+    consent: {get: f.consent.get, set: value => failPause && !value ? Promise.reject(new Error('Consent storage failed')) : f.consent.set(value)}});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  failPause = true;
+  await assert.rejects(Effect.runPromise(node.pauseEffect()), /stopped for this session.*may resume after restart/);
+  assert.equal(f.trace.at(-1), 'close');
+  assert.equal((await f.ledger.list()).length, 1);
+  assert.equal(await f.consent.get(), true, 'The error must not falsely promise a persisted pause');
+  failPause = false;
+  await Effect.runPromise(node.pauseEffect());
+  assert.equal(await f.consent.get(), false);
+});
+
+await test('reset closes the publisher even when consent persistence fails and never destroys stores before a durable pause', async () => {
+  const f = fixture();
+  let failPause = false, resets = 0;
+  const node = new BrowserIpfs({reservations: f.ledger, readBudget: () => Promise.resolve(), createNode: f.factory,
+    resetStorage: () => {resets++; return Promise.resolve();},
+    consent: {get: f.consent.get, set: value => failPause && !value ? Promise.reject(new Error('Consent storage failed')) : f.consent.set(value)}});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  failPause = true;
+  await assert.rejects(Effect.runPromise(node.resetEffect()), /stopped for this session.*may resume after restart/);
+  assert.equal(f.trace.at(-1), 'close');
+  assert.equal(resets, 0);
+  assert.equal((await f.ledger.list()).length, 1);
+  assert.equal(await f.consent.get(), true);
+  failPause = false;
+  await Effect.runPromise(node.resetEffect());
+  assert.equal(resets, 1);
+  assert.deepEqual(await f.ledger.list(), []);
+  assert.equal(await f.consent.get(), false);
+});

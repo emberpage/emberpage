@@ -48,6 +48,7 @@ function relay(handler:(frame:readonly unknown[],reply:(message:unknown)=>void,u
 const unusedIpfs = {
   pauseEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected pause'))),
   forgetEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected forget'))),
+  resetEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected reset'))),
   clearEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected clear'))),
   mirrorEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected pin'))),
   readEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected read')))
@@ -246,16 +247,19 @@ await test('explicit pin removal delegates only to the local mesh and preserves 
   const blobHash = 'a'.repeat(64);
   const network = new EmberNetwork({identity:()=>{throw new Error('Removal must not read signing identity');},ipfs:{...unusedIpfs,
     forgetEffect:(hash)=>Effect.sync(()=>{calls.push(hash);}),
+    resetEffect:()=>Effect.sync(()=>{calls.push('reset');}),
     clearEffect:()=>Effect.sync(()=>{calls.push('clear');})
   }});
   await Effect.runPromise(network.forgetEffect(blobHash));
   await Effect.runPromise(network.clearPinsEffect());
-  assert.deepEqual(calls,[blobHash,'clear']);
+  await Effect.runPromise(network.resetPinsEffect());
+  assert.deepEqual(calls,[blobHash,'clear','reset']);
   await assert.rejects(Effect.runPromise(network.forgetEffect('invalid')),/Invalid article file hash/);
-  assert.deepEqual(calls,[blobHash,'clear']);
+  assert.deepEqual(calls,[blobHash,'clear','reset']);
   const failing = new EmberNetwork({identity:()=>Promise.resolve(secret),ipfs:unusedIpfs});
   await assert.rejects(Effect.runPromise(failing.forgetEffect(blobHash)),/Unexpected forget/);
   await assert.rejects(Effect.runPromise(failing.clearPinsEffect()),/Unexpected clear/);
+  await assert.rejects(Effect.runPromise(failing.resetPinsEffect()),/Unexpected reset/);
 });
 
 await test('network preserves partial rating coverage with verified votes and clears it on healthy refresh', async () => {

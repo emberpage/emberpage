@@ -63,6 +63,7 @@ const messageSchema = Schema.Union([
   }),
   Schema.Struct(command("CLEAR")),
   Schema.Struct(command("STOP_MESH")),
+  Schema.Struct(command("RESET_CONTRIBUTIONS")),
 ]);
 type Message = typeof messageSchema.Type;
 /** WXT calls this explicitly; importing workflows never registers Chrome listeners. */
@@ -146,6 +147,9 @@ export function startBackground() {
         return true;
       case "STOP_MESH":
         yield* archive.pauseEffect();
+        return true;
+      case "RESET_CONTRIBUTIONS":
+        yield* archive.resetContributionsEffect();
         return true;
       case "CAPTURE_IMAGE_PIXELS":
         return yield* reject("Image capture requires its page session.");

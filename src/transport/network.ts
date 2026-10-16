@@ -34,6 +34,7 @@ type IpfsFiles = {
   pauseEffect():Effect.Effect<void,Error>;
   forgetEffect(blobHash:string):Effect.Effect<void,Error>;
   clearEffect():Effect.Effect<void,Error>;
+  resetEffect():Effect.Effect<void,Error>;
   mirrorEffect(copy:ArticleCopy):Effect.Effect<IpfsMirror,Error>;
   readEffect(listing:Listing,options?:{budget?:{remainingBytes:number};routes?:readonly string[]}):Effect.Effect<ArticleCopy,Error>;
 };
@@ -79,6 +80,9 @@ export class EmberNetwork {
     this: EmberNetwork,
   ): Effect.fn.Return<void,NetworkError> {
     yield* this.ipfs.clearEffect().pipe(Effect.mapError(failure));
+  });
+  resetPinsEffect = Effect.fn("EmberNetwork.resetPins")(function* (this: EmberNetwork) {
+    yield* this.ipfs.resetEffect().pipe(Effect.mapError(failure));
   });
   pinEffect = Effect.fn("EmberNetwork.pin")(function* (
     this: EmberNetwork,

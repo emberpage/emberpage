@@ -226,3 +226,20 @@ buttonAt('#pause-contribution').addEventListener('click', () =>
     status('Contribution paused. Saved copies stay on this device.');
   })
 );
+buttonAt('#cancel-reset').addEventListener('click', () => {
+  control('#reset-contributions', 'details').open = false;
+  control('#reset-contributions > summary', 'summary').focus();
+});
+buttonAt('#confirm-reset').addEventListener('click', () =>
+  void busy(buttonAt('#confirm-reset'), async () => {
+    buttonAt('#cancel-reset').disabled = true;
+    try {
+      await send('RESET_CONTRIBUTIONS');
+      await library();
+      control('#reset-contributions', 'details').open = false;
+      control('#options', 'details').open = false;
+      control('#options > summary', 'summary').focus();
+      status('Contributions reset. Your saved articles stay on this device. Public copies elsewhere remain.');
+    } finally {buttonAt('#cancel-reset').disabled = false;}
+  }, 'Resetting contributions…')
+);

@@ -76,4 +76,7 @@ export class BrowserMeshClient {
   readonly clearEffect = Effect.fn('Mesh.clear')(function* (this: BrowserMeshClient) {
     yield* this.#request('CLEAR');
   });
+  readonly resetEffect = Effect.fn('Mesh.reset')(function* (this: BrowserMeshClient) {
+    yield* this.#request('RESET');
+  });
 }
