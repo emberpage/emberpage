@@ -649,7 +649,47 @@ const scenarios = [
         await reading.locator('#status').textContent() || '',
         /Rating sent/
       );
-      return ['Refresh and vote fail clearly', 'Local body remains readable'];
+      await browser().setOffline(false);
+      record('Synthetic successful CONTRIBUTE reply in this reader only; no PIN or public Nostr listing is sent. STOP/RESET below use real packaged background/offscreen IPC.');
+      await reading.evaluate(() => {
+        const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+        Object.defineProperty(chrome.runtime, 'sendMessage', {configurable: true, value(message: {action?: string}) {
+          return message.action === 'CONTRIBUTE'
+            ? Promise.resolve({ok: true, data: {shared: true, pinned: true, cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m'}})
+            : original(message); }});
+      });
+      for (const action of ['STOP_MESH', 'RESET_CONTRIBUTIONS'] as const) {
+        await activate(reading, '#preserve-ipfs');
+        await reading.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.textContent === 'Kept available');
+        assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), true);
+        await successful(action);
+        await reading.getByText('Contribution stopped. Your local copy is still available.', {exact: true}).waitFor();
+        assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), false);
+        assert.equal(await reading.locator('#preserve-ipfs').textContent(), 'Keep available');
+        assert.ok((await reading.locator('#article').textContent() || '').length >= 1000);
+      }
+      const reopened = await browser().newPage();
+      await reopened.goto(reading.url());
+      await reopened.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.disabled === false);
+      assert.equal(await reopened.locator('#preserve-ipfs').textContent(), 'Keep available');
+      assert.doesNotMatch(await reopened.locator('#ipfs-status').textContent() || '', /contributes while running/);
+      await reading.screenshot({path: 'artifacts/reader-reset-live.png', fullPage: true});
+      const other = await seededSave({title: 'Unrelated live reader'});
+      const otherReader = await browser().newPage();
+      await otherReader.goto(`${base}/reader.html?id=${other.contentHash}`);
+      await otherReader.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.disabled === false);
+      await successful('DELETE', {id: saved.contentHash, source: 'writer'});
+      await reading.getByText('Copy removed', {exact: true}).waitFor();
+      assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), true);
+      assert.equal(await otherReader.locator('#preserve-ipfs').isDisabled(), false, 'Targeted removal leaves unrelated reader untouched');
+      assert.equal(await otherReader.locator('#preserve-ipfs').textContent(), 'Share on IPFS');
+      await successful('CLEAR');
+      await otherReader.getByText('Copy removed', {exact: true}).waitFor();
+      assert.equal(await otherReader.locator('#preserve-ipfs').isDisabled(), true);
+      assert.match(await otherReader.locator('#ipfs-status').textContent() || '', /open article remains readable/);
+      assert.ok((await otherReader.locator('#article').textContent() || '').length >= 1000);
+      await otherReader.screenshot({path: 'artifacts/reader-cleared-live.png', fullPage: true});
+      return ['Refresh and vote fail clearly', 'Local body remains readable', 'Synthetic share success is invalidated by native Pause and Reset without reader reload; reopened shared reader remains neutral'];
     }
   },
   {

@@ -12,13 +12,17 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   let meshAvailable = false;
   let listingAccepted = false;
   let partialRatings = true;
+  let notify: ((message: unknown, sender: chrome.runtime.MessageSender) => void) | undefined;
+  let finishShare: ((value: unknown) => void) | undefined;
+  let delayShare = false;
   globalThis.document = dom.window.document;
   Object.defineProperty(globalThis, 'location', { configurable: true, value: dom.window.location });
   Object.defineProperty(globalThis, 'chrome', { configurable: true, value: {
     permissions: { request(request: chrome.permissions.Permissions) { permissionRequests.push(request); throw new Error('Browser sharing must not request host permissions.'); } },
-    runtime: { getURL(path: string) { return `chrome-extension://test-extension/${path}`; }, sendMessage(message: { action: string; value?: number }) {
+    runtime: { id: 'test-extension', onMessage: { addListener(listener: (message: unknown, sender: chrome.runtime.MessageSender) => void) { notify = listener; } }, getURL(path: string) { return `chrome-extension://test-extension/${path}`; }, sendMessage(message: { action: string; value?: number }) {
       calls.push(message);
       if (message.action === 'RATINGS') return Promise.resolve({ok: true, data: {upvotes: 1, downvotes: 0, score: 1, ...(partialRatings ? {warning: 'Some ratings are unavailable. Rankings may be incomplete.'} : {})}});
+      if (message.action === 'CONTRIBUTE' && delayShare) return new Promise(resolve => { finishShare = resolve; });
       if (message.action === 'CONTRIBUTE') return Promise.resolve(meshAvailable
         ? { ok: true, data: { shared: listingAccepted, ...(listingAccepted ? {} : { shareError: 'No relay accepted the listing.' }), pinned: true, cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m', contentHash: 'snapshot' } }
         : { ok: false, error: 'IPFS peers could not be reached.' });
@@ -94,4 +98,35 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   await new Promise(setImmediate);
   assert.equal(calls.filter(call => call.action === 'CONTRIBUTE').length, mirrorCount, 'Successful preservation prevents duplicate clicks');
 
+  assert.ok(notify);
+  const sender = {id: 'test-extension', url: 'chrome-extension://test-extension/background.js'};
+  const stopped = {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'stopped'};
+  notify(stopped, {...sender, id: 'another-extension'});
+  notify(stopped, {...sender, url: 'https://example.org/'});
+  notify({...stopped, state: 'invalid'}, sender);
+  assert.equal(preserve?.disabled, true, 'Untrusted and malformed notifications cannot alter serving UI');
+  notify({...stopped, articleId: 'unrelated'}, sender);
+  assert.equal(preserve?.disabled, true, 'Unrelated copy changes leave this reader untouched');
+  notify(stopped, sender);
+  assert.equal(preserve?.disabled, false);
+  assert.equal(preserve?.textContent, 'Keep available');
+  assert.match(dom.window.document.querySelector('#ipfs-status')?.textContent || '', /Contribution stopped/);
+  assert.equal(calls.filter(call => call.action === 'CONTRIBUTE').length, mirrorCount, 'Stopping never re-seeds');
+  delayShare = true;
+  preserve?.click();
+  await new Promise(setImmediate);
+  notify({ ...stopped, state: 'unknown' }, sender);
+  assert.ok(finishShare);
+  finishShare({ok: true, data: {shared: true, pinned: true, contentHash: 'snapshot', cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m'}});
+  await new Promise(setImmediate);
+  assert.equal(preserve?.disabled, false, 'A delayed share response cannot restore a serving claim after invalidation');
+  assert.equal(preserve?.textContent, 'Keep available');
+  assert.match(dom.window.document.querySelector('#ipfs-status')?.textContent || '', /could not be confirmed/);
+  assert.equal(dom.window.document.querySelector('#copy-label')?.textContent, 'Shared copy', 'Historical publication stays visible');
+  notify({...stopped, state: 'removed', articleId: 'snapshot'}, sender);
+  assert.equal(preserve?.disabled, true);
+  assert.equal(preserve?.textContent, 'Copy removed');
+  assert.match(dom.window.document.querySelector('#ipfs-status')?.textContent || '', /open article remains readable/);
+  notify(stopped, sender);
+  assert.equal(preserve?.textContent, 'Copy removed', 'Later stop does not revive a removed copy');
 });

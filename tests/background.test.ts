@@ -11,6 +11,8 @@ globalThis.document = new JSDOM('<!doctype html>').window.document;
 type Handler=(message:unknown,sender:chrome.runtime.MessageSender,respond:(response:unknown)=>void)=>unknown;
 let listener:Handler|undefined;
 let networkCalls=0;
+const contributionEvents: unknown[] = [];
+let meshFailure: string | undefined;
 const local:Record<string,unknown>={},session:Record<string,unknown>={},opened:Array<{url:string}>=[];
 let captureFlags:{imageLimitExceeded?:boolean,imageWarning?:string}={};
 const replySchema=Schema.Struct({ok:Schema.Boolean,data:Schema.optionalKey(Schema.Unknown),error:Schema.optionalKey(Schema.String)});
@@ -57,6 +59,13 @@ const fakeChrome = {
       }
     },
     sendMessage(message:unknown) {
+      if (Schema.is(Schema.Struct({target: Schema.Literal('reader')}))(message)) {
+        contributionEvents.push(message);
+        return Promise.reject(new Error('No receiving reader')); // Delivery failure must not change the command outcome.
+      }
+      if (Schema.is(Schema.Struct({target: Schema.Literal('mesh'), action: Schema.String}))(message)) {
+        return Promise.resolve(meshFailure ? {ok: false, error: meshFailure} : {ok: true, data: true});
+      }
       const input=Schema.decodeUnknownSync(Schema.Struct({article:Schema.Struct({content:Schema.String,url:Schema.String})}))(message);
       return Promise.resolve({ ok: true, data: inspectArticle(input.article) });
     }
@@ -275,4 +284,21 @@ await test('capture owns preview save/discard ordering across tabs and releases 
   assert.ok(session[`draft:${next.id}`], 'Failed saving keeps the sealed preview for recovery');
   await Effect.runPromise(capture.discardEffect(next.id));
   assert.equal(session[`draft:${next.id}`], undefined);
+});
+
+await test('contribution invalidation reports stopped only after successful pause and notifications never mask workflow results', async () => {
+  assert.equal((await message('STOP_MESH')).ok, true);
+  assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'stopped'});
+  for (const error of ['Node close failed.', 'Contribution stopped for this session, but the pause could not be saved. It may resume after restart.']) {
+    meshFailure = error;
+    const result = await message('STOP_MESH');
+    assert.equal(result.ok, false);
+    assert.equal(result.error, error);
+    assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'unknown'});
+  }
+  meshFailure = undefined;
+  assert.equal((await message('DELETE', {id: 'missing-copy', source: 'reader'})).ok, true);
+  assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'removed', articleId: 'missing-copy'});
+  assert.equal((await message('CLEAR')).ok, true);
+  assert.deepEqual(contributionEvents.at(-1), {target: 'reader', event: 'CONTRIBUTIONS_CHANGED', state: 'removed'});
 });

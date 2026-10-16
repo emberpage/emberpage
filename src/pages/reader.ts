@@ -1,5 +1,6 @@
 import { BoundaryError, errorMessage } from '../domain/errors.ts';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
+import { ContributionChange } from '../domain/types.ts';
 import type { Rating } from '../domain/types.ts';
 import { send, status, hostname, busy, element, control, sendEffect } from './ui.ts';
 import { sanitizeArticle } from '../extraction/sanitize.ts';
@@ -42,6 +43,28 @@ refresh.addEventListener('click', () =>
 const preserveButton = control('#preserve-ipfs', 'button');
 let preserved = false;
 let sharedCopy = false;
+let contributionVersion = 0;
+let removed = false;
+chrome.runtime.onMessage.addListener((input: unknown, sender: chrome.runtime.MessageSender) => {
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL('')) || !Schema.is(ContributionChange)(input) || (input.articleId !== undefined && input.articleId !== id) || removed) return;
+  contributionVersion++;
+  if (input.state === 'removed') {
+    removed = true;
+    preserved = true;
+    preserveButton.disabled = true;
+    preserveButton.textContent = 'Copy removed';
+    element('#ipfs-status').textContent = 'This saved copy was removed. The open article remains readable. Reopen it from saved articles before sharing.';
+    element('#ipfs-status').classList.remove('error');
+    return;
+  }
+  preserved = false;
+  preserveButton.disabled = false;
+  preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
+  element('#ipfs-status').textContent = input.state === 'stopped'
+    ? 'Contribution stopped. Your local copy is still available.'
+    : 'Contribution status could not be confirmed. Your open article remains readable.';
+  element('#ipfs-status').classList.toggle('error', input.state === 'unknown');
+});
 function ipfsError(error: unknown) {
   element('#ipfs-status').textContent = `${errorMessage(error)} Your local copy is still available.`;
   element('#ipfs-status').classList.add('error');
@@ -49,7 +72,7 @@ function ipfsError(error: unknown) {
   preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
   preserveButton.focus();
 }
-const preserve = Effect.fn('Reader.preserve')(function* () {
+const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
   const keeping = sharedCopy;
   element('#ipfs-status').textContent = 'Preserving and announcing this copy…';
   const result = yield* sendEffect('CONTRIBUTE', { id });
@@ -61,6 +84,17 @@ const preserve = Effect.fn('Reader.preserve')(function* () {
     element('#ipfs-result').hidden = false;
     element('#copy-ipfs').hidden = false;
     element('#copy-label').textContent = 'IPFS copy';
+  }
+  if (result.shared && result.cid) {
+    sharedCopy = true;
+    element('#copy-label').textContent = 'Shared copy';
+    element('#ratings').hidden = false;
+    element('#rating-options').hidden = false;
+    element('#copy-note').hidden = false;
+  }
+  if (version !== contributionVersion) {
+    if (!preserveButton.disabled) preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
+    return;
   }
   if (result.shareError) {
     element('#ipfs-status').textContent = result.pinned
@@ -90,14 +124,15 @@ preserveButton.addEventListener('click', () => {
   element('#ipfs-status').textContent = '';
   element('#ipfs-status').classList.remove('error');
   try {
-    void Effect.runPromise(preserve()).catch(ipfsError);
+    const version = contributionVersion;
+    void Effect.runPromise(preserve(version)).catch(error => { if (version === contributionVersion) ipfsError(error); });
   } catch (error) { ipfsError(error); }
 });
 const copyIpfs = control('#copy-ipfs', 'button');
 copyIpfs.addEventListener('click', () => {
   void busy(copyIpfs, async () => {
     await navigator.clipboard.writeText(control('#ipfs-link', 'a').href);
-    element('#ipfs-status').textContent = 'IPFS address copied. This browser keeps the snapshot.';
+    element('#ipfs-status').textContent = 'IPFS address copied.';
   });
 });
 const load = Effect.fn('Reader.load')(function* () {
@@ -119,12 +154,12 @@ const load = Effect.fn('Reader.load')(function* () {
       article.url
     );
     sharedCopy = shared === true;
-    preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
+    if (!removed) preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
     element('#copy-label').textContent = shared
       ? 'Shared copy'
       : 'Saved copy';
     element('#ipfs-preservation').hidden = false;
-    preserveButton.disabled = false;
+    preserveButton.disabled = removed;
     element('#ratings').hidden = !shared;
     element('#rating-options').hidden = !shared;
     showRating(rating);

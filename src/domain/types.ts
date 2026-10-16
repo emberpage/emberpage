@@ -1,4 +1,11 @@
-import type { Effect } from "effect";
+import { Schema, type Effect } from "effect";
+
+export const ContributionChange = Schema.Struct({
+  target: Schema.Literals(["reader"]),
+  event: Schema.Literals(["CONTRIBUTIONS_CHANGED"]),
+  state: Schema.Literals(["stopped", "unknown", "removed"]),
+  articleId: Schema.optionalKey(Schema.String),
+});
 
 export interface Article {
   url: string;

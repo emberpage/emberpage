@@ -1,4 +1,5 @@
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Exit, Predicate, Schema } from "effect";
+import { ContributionChange } from "./domain/types.ts";
 import { LocalVault, ShareReceipts } from "./storage/indexeddb.ts";
 import { IpfsReservations } from "./storage/ipfs.ts";
 import { VoteLedger } from "./storage/votes.ts";
@@ -93,6 +94,12 @@ export function startBackground() {
     openPage,
   });
 
+  const contributionChanged = (operation: Effect.Effect<unknown, Error>, success: "stopped" | "removed" = "stopped", articleId?: string) => operation.pipe(
+    Effect.onExit(exit => io(() => chrome.runtime.sendMessage({
+      target: "reader", event: "CONTRIBUTIONS_CHANGED", state: Exit.isSuccess(exit) ? success : "unknown", ...(articleId ? {articleId} : {}),
+    } satisfies typeof ContributionChange.Type)).pipe(Effect.asVoid, Effect.catch(() => Effect.void))),
+  );
+
   const handle = Effect.fn("Background.handle")(function* (
     message: Message,
   ): Effect.fn.Return<unknown, Error> {
@@ -140,16 +147,18 @@ export function startBackground() {
         yield* openPage("reader", message.id);
         return true;
       case "DELETE":
-        yield* archive.removeEffect(message.id, message.source);
+        yield* message.source === "mesh"
+          ? archive.removeEffect(message.id, message.source)
+          : contributionChanged(archive.removeEffect(message.id, message.source), "removed", message.id);
         return true;
       case "CLEAR":
-        yield* archive.clearEffect();
+        yield* contributionChanged(archive.clearEffect(), "removed");
         return true;
       case "STOP_MESH":
-        yield* archive.pauseEffect();
+        yield* contributionChanged(archive.pauseEffect());
         return true;
       case "RESET_CONTRIBUTIONS":
-        yield* archive.resetContributionsEffect();
+        yield* contributionChanged(archive.resetContributionsEffect());
         return true;
       case "CAPTURE_IMAGE_PIXELS":
         return yield* reject("Image capture requires its page session.");
