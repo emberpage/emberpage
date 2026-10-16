@@ -242,6 +242,31 @@ const resetBrowserStorage = async (): Promise<void> => {
   await new IDBDatastore('emberpage-mesh-node-v1').destroy();
 };
 type UploadFrame = (bytes: number, send: () => boolean, signal: AbortSignal) => Promise<boolean>;
+type ConnectionGater = NonNullable<Parameters<typeof withLibp2pLight>[1]['connectionGater']>;
+type RawConnection = Parameters<NonNullable<ConnectionGater['denyInboundConnection']>>[0];
+
+/** Atomically admit upgraded connections; native close releases their slots. */
+export const createIpfsConnectionGater = (contributing: boolean): ConnectionGater => {
+  const admitted = new Set<RawConnection>();
+  const admit = (connection: RawConnection, limit: number) => {
+    if (admitted.has(connection)) return false;
+    if (connection.status !== 'open') return true;
+    if (admitted.size >= limit) {
+      return connection.close({signal: AbortSignal.timeout(1000)}).then(() => true, () => {
+        connection.abort(new Error('Mesh connection capacity reached.'));
+        return true;
+      });
+    }
+    admitted.add(connection);
+    connection.addEventListener('close', () => {admitted.delete(connection);}, {once: true});
+    return false;
+  };
+  return {
+    denyDialMultiaddr: address => !isPublicPeerAddress(address.toString()) || admitted.size >= (contributing ? 8 : 4),
+    denyInboundUpgradedConnection: (_peer, connection) => admit(connection, contributing ? 12 : 4),
+    denyOutboundUpgradedConnection: (_peer, connection) => admit(connection, contributing ? 8 : 4)
+  };
+};
 const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}, readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>, upload: UploadFrame): Promise<MeshNode> => {
   const uploadSession = new AbortController();
   const datastore = contributing ? new IDBDatastore('emberpage-mesh-node-v1') : new MemoryDatastore();
@@ -255,11 +280,9 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
     if (blocks instanceof IDBBlockstore) await blocks.open();
   } catch (error) {await closeStores(); throw error;}
   const storage = createHeliaLight({datastore, blockstore: blocks, routers: offline ? [] : [delegatedHTTPRouter({url: 'https://delegated-ipfs.dev', filterProtocols: ['transport-bitswap'], filterAddrs: ['webrtc','wss','tls']})]});
-  let connectionCount = () => 0;
   const connected = offline ? undefined : withBitswap(withLibp2pLight(storage, {
     // Leave four slots for reader relay/WebRTC upgrades; at most two discovery dials run in parallel.
-    connectionGater: {denyDialMultiaddr: address => Promise.resolve(!isPublicPeerAddress(address.toString()) ||
-      contributing && connectionCount() >= 8)},
+    connectionGater: createIpfsConnectionGater(contributing),
     addresses: {listen: contributing ? ['/p2p-circuit', '/webrtc'] : []},
     connectionManager: {maxConnections: contributing ? 12 : 4, maxParallelDials: 2, maxDialQueueLength: 12},
     transports: [webSockets(), circuitRelayTransport({maxReservationQueueLength: 12, maxInboundStopStreams: 4, maxOutboundStopStreams: 4}), webRTC()],
@@ -271,7 +294,6 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
     maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64,
     maxIncomingMessageSize: 512 * 1024, maxOutgoingMessageSize: 512 * 1024,
     sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2, sendBlocksTimeout: 10000});
-  connectionCount = () => connected?.libp2p.getConnections().length ?? 0;
   const node = connected ?? storage;
   const fs = unixfs(node);
   const pins = new SnapshotPins(blocks instanceof ContributedBlocks ? blocks.localPins(datastore) : node.pins);
