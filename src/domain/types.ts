@@ -18,6 +18,7 @@ export interface Article {
   imageWarning?: string;
 }
 export interface ArticleCopy {
+  knownCid?: string;
   id?: string;
   article: Article;
   bytes: Uint8Array;

@@ -1,5 +1,6 @@
 import { Predicate } from 'effect';
 import type { Article, ArticleCopy, Inspection, Rating } from './types.ts';
+import {isSnapshotCid} from './cid.ts';
 import { decodeArticle } from './article.ts';
 const MIN_ARTICLE_CHARACTERS = 1000;
 function failure(inspection: Inspection | null | undefined) {
@@ -166,6 +167,7 @@ export async function filterCandidates(
       }
       accepted.set(decoded.contentHash, {
         ...decoded,
+        ...(supplied.knownCid && isSnapshotCid(supplied.knownCid) ? {knownCid: supplied.knownCid} : {}),
         ...(Predicate.isString(supplied.id) ? {id: supplied.id} : {}),
         listedAt: supplied.listedAt,
         article: {

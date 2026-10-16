@@ -1,3 +1,5 @@
+import {CID} from 'multiformats/cid';
+import {create as createDigest} from 'multiformats/hashes/digest';
 import { BoundaryError } from '../src/domain/errors.ts';
 import { Effect, Schema } from 'effect';
 import type { BrowserContext, Page } from 'playwright';
@@ -13,6 +15,9 @@ import { mkdtemp, cp, readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
+import {createServer as createHttpsServer} from 'node:https';
+import {execFileSync} from 'node:child_process';
+import {X509Certificate, createHash} from 'node:crypto';
 import { once } from 'node:events';
 import { createAggregatorServer } from '../aggregator/server.ts';
 import { AggregatorStore } from '../aggregator/store.ts';
@@ -45,6 +50,8 @@ let popup: Page;
 let base = '', origin = '';
 let directory: string;
 let fixtureServer: Server;
+let pinFixtureServer: ReturnType<typeof createHttpsServer> | undefined;
+const pinFixtureTraffic: {method: string; origin?: string; path?: string; privateNetwork?: string}[] = [];
 let pendingHash: string | undefined;
 let lastPage: Page | undefined;
 const actionLog: string[] = [];
@@ -223,15 +230,46 @@ const scenarios = [
       assert.doesNotMatch(await popup.locator('#library-list').textContent() || '', /Unrelated/);
       assert.equal(await popup.getByRole('button', { name: 'Find saved copies', exact: true }).isVisible(), true);
       assert.deepEqual(publicRequests, [], 'Local page filtering never queries public services');
+      let providerState = 'queued', providerOperation = '', providerOffline = false;
+      const providerMethods: string[] = [], providerOrigins: (string | undefined)[] = [];
+      let targetCid = '';
+      pinFixtureServer = createHttpsServer({key: await readFile(join(directory, 'pin.key')), cert: await readFile(join(directory, 'pin.crt'))}, (request, response) => {
+        providerMethods.push(request.method ?? ''); providerOrigins.push(request.headers.origin);
+        pinFixtureTraffic.push({method: request.method ?? '', origin: request.headers.origin, path: request.url,
+          privateNetwork: typeof request.headers['access-control-request-private-network'] === 'string' ? request.headers['access-control-request-private-network'] : undefined});
+        if (providerOffline) {request.socket.destroy(); return;}
+        const headers = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type',
+          'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS', 'Content-Type': 'application/json'};
+        if (request.method === 'OPTIONS') {response.writeHead(204, headers); response.end(); return;}
+        if (request.headers.authorization !== 'Bearer synthetic-fixture-token' || request.headers.cookie || request.headers.referer) {
+          response.writeHead(401, headers); response.end('{}'); return;
+        }
+        let raw = '';
+        request.on('data', (chunk: Buffer) => {raw += chunk.toString();});
+        request.on('end', () => {
+          try {
+            if (request.method === 'POST') {
+              const body = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({cid: Schema.String, meta: Schema.Struct({emberpage_operation: Schema.String})})))(raw);
+              assert.equal(body.cid, targetCid); providerOperation = body.meta.emberpage_operation; providerState = 'queued';
+            }
+            if (request.method === 'DELETE') {response.writeHead(202, headers); response.end(); return;}
+            response.writeHead(request.method === 'POST' ? 202 : 200, headers);
+            response.end(JSON.stringify({requestid: 'synthetic-request:1', status: providerState, pin: {cid: targetCid, meta: {emberpage_operation: providerOperation}}}));
+          } catch {response.writeHead(500, headers); response.end('{}');}
+        });
+      });
+      await new Promise<void>(resolve => pinFixtureServer?.listen(0, '127.0.0.1', resolve));
+      const pinAddress = pinFixtureServer.address(); assert.ok(pinAddress && typeof pinAddress === 'object');
+      const fixtureEndpoint = `https://pin.example.org:${pinAddress.port}/psa`;
       const beforePinningRequests = publicRequests.length;
       await activate(popup, '#pinning-settings > summary');
-      await popup.locator('#pinning-endpoint').fill('https://pin.example.org/psa');
+      await popup.locator('#pinning-endpoint').fill(fixtureEndpoint);
       await popup.locator('#pinning-token').fill('synthetic-fixture-token');
       await activate(popup, '#save-pinning');
       await popup.waitForFunction(() => document.querySelector('#pinning-state')?.textContent?.includes('Settings saved locally'));
       assert.equal(await popup.locator('#pinning-token').inputValue(), '');
       const config = await successful('PINNING_CONFIG');
-      assert.deepEqual(config, {endpoint: 'https://pin.example.org/psa', configured: true});
+      assert.deepEqual(config, {endpoint: fixtureEndpoint, configured: true});
       for (const colorScheme of ['light', 'dark'] as const) {
         await popup.emulateMedia({colorScheme});
         await popup.screenshot({path: `artifacts/pinning-settings-${colorScheme}.png`, fullPage: true});
@@ -242,9 +280,86 @@ const scenarios = [
       await popup.reload();
       await activate(popup, '#pinning-settings > summary');
       assert.equal(await popup.locator('#pinning-token').inputValue(), '');
-      assert.equal(await popup.locator('#pinning-endpoint').inputValue(), 'https://pin.example.org/psa');
+      assert.equal(await popup.locator('#pinning-endpoint').inputValue(), fixtureEndpoint);
+      record('Synthetic local HTTPS standard pin API with constrained ephemeral-certificate SPKI: real worker CORS/HTTP and reader IPC, not provider retention or independent retrieval.');
+      const selectedFile = (await successful('LIBRARY')).find(copy => copy.title === 'Matching saved article');
+      assert.ok(selectedFile);
+      targetCid = CID.createV1(0x55, createDigest(0x12, Uint8Array.from(Buffer.from(selectedFile.id, 'hex')))).toString();
+      const pinReader = await browser().newPage();
+      await pinReader.goto(`${base}/reader.html?id=${selectedFile.id}`);
+      await pinReader.waitForFunction(() => (document.querySelector('#article')?.textContent?.length ?? 0) > 1000);
+      await activate(pinReader, '#remote-pinning > summary');
+      await pinReader.getByText('Pinning status unavailable.', {exact: false}).waitFor();
+      assert.equal(await pinReader.locator('#request-remote-pin').isDisabled(), true, 'Private copy never starts sharing merely to get a CID');
+      assert.equal(providerMethods.length, 0);
+      await popup.evaluate(({id, cid}) => new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open('emberpage-articles-v1'); open.onerror = () => reject(open.error ?? new Error('Fixture database open failed'));
+        open.onsuccess = () => {const db = open.result, tx = db.transaction('records', 'readwrite'), store = tx.objectStore('records'), read = store.get(id);
+          read.onsuccess = () => {const row: unknown = read.result; if (!row || typeof row !== 'object') {tx.abort(); return;} store.put({...row, knownCid: cid});};
+          tx.oncomplete = () => {db.close(); resolve();}; tx.onerror = tx.onabort = () => {db.close(); reject(tx.error ?? new Error('Fixture transaction failed'));};};
+      }), {id: selectedFile.id, cid: targetCid});
+      await pinReader.reload();
+      await pinReader.waitForFunction(() => (document.querySelector('#article')?.textContent?.length ?? 0) > 1000);
+      await activate(pinReader, '#remote-pinning > summary');
+      await pinReader.waitForFunction(() => document.querySelector<HTMLButtonElement>('#request-remote-pin')?.disabled === false);
+      assert.equal(providerMethods.length, 0, 'Local status never contacts provider');
+      await activate(pinReader, '#request-remote-pin');
+      await pinReader.waitForFunction(() => !document.querySelector('#remote-pin-status')?.textContent?.includes('Contacting'));
+      const remoteText = await pinReader.locator('#remote-pin-status').textContent() ?? '';
+      if (!remoteText.includes('Service last reported queued')) {
+        const worker = browser().serviceWorkers()[0]; assert.ok(worker);
+        const probe = await worker.evaluate(async endpoint => {
+          const results: unknown[] = [];
+          for (const grouped of [true, false]) {
+            try {
+              const request = {fetch};
+              const response = grouped ? await request.fetch(endpoint + '/pins') : await fetch(endpoint + '/pins');
+              results.push({grouped, status: response.status});
+            } catch (error) {results.push({grouped, error: error instanceof Error ? error.message : 'request failed'});}
+          }
+          return results;
+        }, fixtureEndpoint);
+        assert.fail(JSON.stringify({remoteText, traffic: pinFixtureTraffic, probe}));
+      }
+      providerState = 'pinning'; await activate(pinReader, '#refresh-remote-pin'); await pinReader.getByText('Service last reported pinning.', {exact: false}).waitFor();
+      providerState = 'pinned'; await activate(pinReader, '#refresh-remote-pin'); await pinReader.getByText('Service last reported pinned.', {exact: false}).waitFor();
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await pinReader.emulateMedia({colorScheme}); await pinReader.screenshot({path: `artifacts/remote-pinning-${colorScheme}.png`, fullPage: true});
+      }
+      providerOffline = true; await activate(pinReader, '#refresh-remote-pin');
+      await pinReader.getByText('Service result unconfirmed.', {exact: false}).waitFor();
+      assert.ok((await pinReader.locator('#article').textContent() ?? '').length > 1000);
+      providerOffline = false; await activate(pinReader, '#cancel-remote-pin'); await pinReader.getByText('Service accepted removal', {exact: false}).waitFor();
+      providerOffline = true; await activate(pinReader, '#request-remote-pin'); await pinReader.getByText('Service result unconfirmed.', {exact: false}).waitFor();
+      const beforeForget = providerMethods.length;
+      await activate(pinReader, '#forget-remote-pin > summary'); await activate(pinReader, '#confirm-forget-pin');
+      await pinReader.getByText('No service pin requested for this file.', {exact: true}).waitFor();
+      assert.equal(providerMethods.length, beforeForget, 'Confirmed local forget has no provider side effects');
+      providerOffline = false; await activate(pinReader, '#request-remote-pin'); await pinReader.getByText('Service last reported queued.', {exact: false}).waitFor();
+      providerState = 'failed'; await activate(pinReader, '#refresh-remote-pin'); await pinReader.getByText('Service last reported failure.', {exact: false}).waitFor();
+      await activate(pinReader, '#cancel-remote-pin'); await pinReader.getByText('Service accepted removal', {exact: false}).waitFor();
+      const beforeHistoryReset = providerMethods.length;
+      const historyConfig = await successful('PINNING_CONFIG'), historyLibrary = await successful('LIBRARY');
+      await activate(popup, '#forget-pinning-history > summary');
+      assert.equal(providerMethods.length, beforeHistoryReset, 'Opening history confirmation is inert');
+      await activate(popup, '#confirm-forget-pinning-history');
+      await popup.getByText('Local request history forgotten. Service pins may remain.', {exact: true}).waitFor();
+      assert.equal(providerMethods.length, beforeHistoryReset, 'History reset never contacts provider');
+      assert.deepEqual(await successful('PINNING_CONFIG'), historyConfig);
+      assert.deepEqual(await successful('LIBRARY'), historyLibrary);
+      const pinHistory = await popup.evaluate(() => chrome.storage.local.get('emberpagePinningRequests'));
+      assert.equal(pinHistory.emberpagePinningRequests, undefined);
       await activate(popup, '#remove-pinning');
       await popup.waitForFunction(() => document.querySelector('#pinning-state')?.textContent?.includes('settings removed'));
+      await activate(pinReader, '#remote-pinning > summary'); await activate(pinReader, '#remote-pinning > summary');
+      await pinReader.getByText('Configure an optional service', {exact: false}).waitFor();
+      assert.equal(await pinReader.locator('#request-remote-pin').isDisabled(), true);
+      await pinReader.close();
+      assert.ok(providerMethods.includes('OPTIONS'), 'Permissionless cross-origin request uses native CORS preflight');
+      assert.ok(providerOrigins.includes(base), 'Provider sees only the extension origin');
+      pinFixtureServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => pinFixtureServer?.close(error => error ? reject(error) : resolve()));
+      pinFixtureServer = undefined;
       assert.deepEqual(await successful('PINNING_CONFIG'), {endpoint: null, configured: false});
       assert.equal(await popup.locator('#pinning-token').inputValue(), '');
       assert.equal(publicRequests.length, beforePinningRequests, 'Configuration does not contact any service');
@@ -1114,6 +1229,10 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
     manifest.host_permissions = [origin + '/*'];
     await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest));
     await writeFile(join(extension, 'migration-fixture.html'), '<!doctype html><title>Disposable legacy archive fixture</title>');
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=pin.example.org',
+      '-addext', 'subjectAltName=DNS:pin.example.org', '-keyout', join(directory, 'pin.key'), '-out', join(directory, 'pin.crt')], {stdio: 'ignore'});
+    const pinCert = new X509Certificate(await readFile(join(directory, 'pin.crt')));
+    const fixtureSpki = createHash('sha256').update(pinCert.publicKey.export({type: 'spki', format: 'der'})).digest('base64');
     context = await chromium.launchPersistentContext(
       join(directory, 'profile'),
       {
@@ -1125,7 +1244,8 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
         args: [
           `--disable-extensions-except=${extension}`,
           `--load-extension=${extension}`,
-          '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'
+          `--ignore-certificate-errors-spki-list=${fixtureSpki}`,
+          '--host-resolver-rules=MAP pin.example.org 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost'
         ]
       }
     );
@@ -1241,7 +1361,12 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
     }
     if (results.some((result) => !result.passed)) process.exitCode = 1;
   } finally {
+    await writeFile(`artifacts/pinning-traffic-${runStamp}.json`, JSON.stringify(pinFixtureTraffic, null, 2));
     await context?.close();
+    if (pinFixtureServer) {
+      pinFixtureServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => pinFixtureServer?.close(error => error ? reject(error) : resolve()));
+    }
     await new Promise<void>((resolve, reject) => fixtureServer.close(error => error ? reject(error) : resolve()));
     await rm(directory, { recursive: true, force: true });
   }

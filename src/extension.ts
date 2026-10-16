@@ -37,8 +37,10 @@ const id = Schema.String;
 const messageSchema = Schema.Union([
   Schema.Struct(command("ACCEPT")),
   Schema.Struct(command("PINNING_CONFIG")),
+  Schema.Struct({...command("PINNING_FILE"), id, operation: Schema.Literals(["status", "request", "refresh", "cancel", "forget"])}),
   Schema.Struct({...command("SAVE_PINNING"), endpoint: PinningEndpoint, token: PinningToken}),
   Schema.Struct(command("REMOVE_PINNING")),
+  Schema.Struct(command("FORGET_PINNING_REQUESTS")),
   Schema.Struct({ ...command("CAPTURE"), tabId: Schema.Int }),
   Schema.Struct({ ...command("SAVE_PAGE"), tabId: Schema.Int }),
   Schema.Struct({
@@ -127,9 +129,11 @@ export function startBackground() {
     if (!accepted)
       return yield* reject("Open Ember Page before saving or sharing.");
     switch (message.action) {
+      case "PINNING_FILE": return yield* pinning.requestEffect(yield* archive.pinningTargetEffect(message.id), message.operation);
       case "PINNING_CONFIG": return yield* pinning.readEffect();
       case "SAVE_PINNING": return yield* pinning.saveEffect(message);
       case "REMOVE_PINNING": return yield* pinning.removeEffect();
+      case "FORGET_PINNING_REQUESTS": return yield* pinning.forgetRequestsEffect();
       case "CAPTURE":
       case "SAVE_PAGE":
         if (!(yield* io(restrictStorage))) return yield* reject("Browser storage access could not be restricted. Reopen Ember Page before capturing articles.");

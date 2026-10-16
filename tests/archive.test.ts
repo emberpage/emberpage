@@ -1350,3 +1350,22 @@ await test('global off during an awaited policy read rejects admission before sp
   assert.deepEqual(f.calls, ['pause']);
   assert.equal((await f.writer.listSummaries())[0]?.pendingShare, false);
 });
+
+await test('provider pin targets preserve selected exact CID and never start a private copy sharing', async () => {
+  const f = fixture();
+  const first = await Effect.runPromise(encode(article('Pin target')));
+  const second = await Effect.runPromise(encode({...article('Pin target'), capturedAt: first.article.capturedAt + 1}));
+  assert.equal(first.contentHash, second.contentHash);
+  await f.writer.saveRecord({...first, knownCid: cidFor(first)}, {shared: true});
+  await f.writer.saveRecord({...second, knownCid: cidFor(second)}, {shared: true});
+  const before = f.calls.length;
+  assert.equal((await Effect.runPromise(f.archive.pinningTargetEffect(first.blobHash))).cid, cidFor(first));
+  assert.equal((await Effect.runPromise(f.archive.pinningTargetEffect(second.blobHash))).cid, cidFor(second));
+  const privateCopy = await Effect.runPromise(encode(article('Still private')));
+  await f.writer.saveRecord(privateCopy);
+  await assert.rejects(Effect.runPromise(f.archive.pinningTargetEffect(privateCopy.blobHash)), /no known IPFS/);
+  assert.equal(f.calls.length, before);
+  assert.deepEqual((await f.writer.getRecord(first.blobHash))?.bytes, first.bytes);
+  await Effect.runPromise(f.archive.contributeEffect(first.blobHash));
+  assert.deepEqual((await Effect.runPromise(f.archive.pinningTargetEffect(first.blobHash))).origins, routes);
+});

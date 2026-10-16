@@ -15,3 +15,6 @@ export const PinningEndpoint = Schema.String.check(Schema.isMaxLength(2048), Sch
 export const PinningToken = Schema.String.check(Schema.isMaxLength(4096), Schema.isPattern(/^[a-zA-Z0-9._~+/-]+=*$/));
 export const PinningConfiguration = Schema.Struct({endpoint: PinningEndpoint, token: PinningToken});
 export interface PinningStatus {endpoint: string | null; configured: boolean}
+
+export const RemotePinState = Schema.Literals(['unknown', 'queued', 'pinning', 'pinned', 'failed', 'canceled']);
+export interface RemotePinStatus {state: typeof RemotePinState.Type | 'none'; endpoint: string | null}

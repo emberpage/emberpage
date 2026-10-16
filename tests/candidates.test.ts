@@ -1,3 +1,5 @@
+import {CID} from 'multiformats/cid';
+import {create as createDigest} from 'multiformats/hashes/digest';
 import { Effect } from 'effect';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -122,3 +124,11 @@ await test('verified rating counts and listing age determine ranking with determ
       );
     })
   ));
+
+await test('candidate validation preserves the chosen exact file known CID without borrowing a content duplicate address', async () => {
+  const first = await make(), second = await make({capturedAt: now - 1});
+  const knownCid = CID.createV1(0x55, createDigest(0x12, Uint8Array.from(Buffer.from(first.blobHash, 'hex')))).toString();
+  const [winner] = await filterCandidates([{...first, knownCid}, second], {inspect: inspectArticle, now});
+  assert.equal(winner?.blobHash, first.blobHash); assert.equal(winner?.knownCid, knownCid);
+  assert.deepEqual(winner?.bytes, first.bytes);
+});

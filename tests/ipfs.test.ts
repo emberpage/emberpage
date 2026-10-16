@@ -67,7 +67,9 @@ await test('browser pins require an explicit action, verify exact bytes, retain 
 await test('browser reads use a separate disposable receive-only node and bind every listing field', async () => {
   const {node, trace, ledger, consent} = fixture();
   const budget = {remainingBytes: copy.size * 2};
-  assert.deepEqual((await Effect.runPromise(node.readEffect(entry, {budget}))).article, copy.article);
+  const downloaded = await Effect.runPromise(node.readEffect(entry, {budget}));
+  assert.deepEqual(downloaded.article, copy.article);
+  assert.equal(downloaded.knownCid, entry.cid);
   assert.equal(budget.remainingBytes, copy.size);
   assert.deepEqual(trace, ['reader','dial','read','close']);
   assert.deepEqual(await ledger.list(), []);

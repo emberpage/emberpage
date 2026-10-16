@@ -18,5 +18,8 @@
     "*.config.{ts,tsx,mts,cts}"
   ],
   "wxt": true,
-  "includeEntryExports": true
+  "includeEntryExports": true,
+  "ignoreBinaries": [
+    "openssl"
+  ]
 }

@@ -19,6 +19,24 @@
             This is an archived snapshot. Check the original for updates and accuracy.
             Availability depends on connected peers.
           </p>
+          <details id="remote-pinning" class="archive-about">
+            <summary>Pin with your service</summary>
+            <div>
+              <p class="quiet">Requests this exact IPFS file from your configured service. This does not start browser sharing. The service must support cross-origin API requests and be able to retrieve the CID.</p>
+              <p id="remote-pin-status" class="quiet" role="status">Loading local pinning settings…</p>
+              <button id="request-remote-pin" class="text-button" disabled>Request pin</button>
+              <button id="refresh-remote-pin" class="text-button" disabled>Refresh status</button>
+              <button id="cancel-remote-pin" class="text-button" disabled>Cancel service pin</button>
+              <details id="forget-remote-pin" class="archive-about" hidden>
+                <summary>Forget local request</summary>
+                <div>
+                  <p class="quiet">The provider request may still exist. Forgetting only removes this browser's record. Requesting again may create a duplicate. Check your service dashboard first.</p>
+                  <button id="confirm-forget-pin" class="text-button">Forget local request</button>
+                </div>
+              </details>
+              <p class="quiet">Pinned means the service reports retention; Ember Page has not verified an independent retrieval. Cancel affects this service request, not copies elsewhere.</p>
+            </div>
+          </details>
           <section id="rating-options" hidden>
             <p class="quiet">Ratings are public. A public identifier connects your ratings and shares.</p>
             <div class="actions">

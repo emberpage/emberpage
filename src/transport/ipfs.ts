@@ -426,7 +426,7 @@ export class BrowserIpfs {
       const copy = yield* io(() => decodeArticle(bytes, {expected: listing}));
       for (const field of ['url','title','byline','capturedAt'] as const)
         if (copy.article[field] !== listing[field]) return yield* reject('The article metadata does not match its listing.');
-      return copy;
+      return {...copy, knownCid: listing.cid};
     }).pipe(Effect.timeoutOrElse({duration: this.#timeoutMs, orElse: () => reject('Article download timed out.')})));
   });
   readonly #remove = Effect.fn('BrowserIpfs.removePins')(function*(this: BrowserIpfs, blobHash?: string, disable = false) {

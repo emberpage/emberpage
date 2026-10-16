@@ -2,6 +2,8 @@ import {Effect, Predicate} from 'effect';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {IDBFactory, IDBObjectStore} from 'fake-indexeddb';
+import {CID} from 'multiformats/cid';
+import {create as createDigest} from 'multiformats/hashes/digest';
 import {encodeArticle} from '../src/domain/article.ts';
 import {IndexedRecords, LocalVault, recordBytes} from '../src/storage/indexeddb.ts';
 
@@ -157,4 +159,18 @@ await test('a failed final migration marker leaves copied files intact and retri
   assert.equal((await archive.listSummaries()).length, 1);
   await archive.deleteRecord(copy.blobHash);
   assert.equal((await new LocalVault({indexedDB}).listSummaries()).length, 0);
+});
+
+await test('known CID is separate local metadata and malformed auxiliary CID never breaks intact offline bytes', async () => {
+  const indexedDB = new IDBFactory(), vault = new LocalVault({indexedDB});
+  const copy = await encodeArticle({url: 'https://example.org/known', title: 'Known CID', byline: '', capturedAt: Date.now(), content: '<p>Unchanged exact bytes.</p>'});
+  const knownCid = CID.createV1(0x55, createDigest(0x12, Uint8Array.from(Buffer.from(copy.blobHash, 'hex')))).toString();
+  await vault.saveRecord({...copy, knownCid});
+  const reopened = new LocalVault({indexedDB});
+  assert.equal((await reopened.getRecord(copy.blobHash))?.knownCid, knownCid);
+  assert.deepEqual((await reopened.getRecord(copy.blobHash))?.bytes, copy.bytes);
+  await vault.store.update(rows => rows.map(row => ({...row, knownCid: 'damaged'})));
+  assert.equal((await reopened.getRecord(copy.blobHash))?.knownCid, undefined);
+  assert.deepEqual((await reopened.getRecord(copy.blobHash))?.bytes, copy.bytes);
+  assert.equal((await reopened.listRecords()).length, 1);
 });

@@ -154,6 +154,7 @@ const LegacyArticle = Schema.Struct({
   shared: Schema.Boolean, pendingShare: Schema.Boolean, storedAt: Schema.Number, lastAccessedAt: Schema.Number,
   expandedSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({minimum: 0, maximum: MAX_VAULT_BYTES}))),
   meshRetained: Schema.optionalKey(Schema.Boolean),
+  knownCid: Schema.optionalKey(Schema.String.check(Schema.makeFilter(isSnapshotCid))),
 });
 function archiveBytes({id: _id, ...record}: StoredArticle) {
   return recordBytes(record);
@@ -360,6 +361,7 @@ export class LocalVault {
         }
       | undefined = {}
   ) {
+    if (copy.knownCid !== undefined && !isSnapshotCid(copy.knownCid)) throw new Error('Invalid saved IPFS address.');
     const decoded: ArticleCopy = await decodeArticle(copy.bytes, {
       expected: copy,
       now: this.now()
@@ -377,6 +379,7 @@ export class LocalVault {
         );
       saved = {
         id: copy.blobHash,
+        ...((copy.knownCid ?? previous?.knownCid) ? {knownCid: copy.knownCid ?? previous?.knownCid} : {}),
         expandedSize: encoder.encode(JSON.stringify(decoded.article)).byteLength,
         bytes: decoded.bytes,
         urlHash: decoded.urlHash,
@@ -433,7 +436,9 @@ export class LocalVault {
       )
     );
     const saved = retained.find(record => record.id === found.id);
-    return saved ? {...saved, article: decoded.article} : null;
+    if (!saved) return null;
+    const {knownCid, ...metadata} = saved;
+    return {...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid} : {}), article: decoded.article};
   }
   async #records(rawUrl?: string) {
     const url = rawUrl === undefined ? undefined : normalizeUrl(rawUrl);
@@ -451,7 +456,8 @@ export class LocalVault {
     for (const record of await this.#records(rawUrl)) {
       try {
         const decoded = await decodeArticle(record.bytes, {expected: record, now: this.now()});
-        result.push({...record, article: decoded.article});
+        const {knownCid, ...metadata} = record;
+        result.push({...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid} : {}), article: decoded.article});
       } catch { /* Damaged files stay in Manage; one rejected body cannot hide other readable copies. */ }
     }
     return result;
@@ -461,7 +467,7 @@ export class LocalVault {
     contentHash: string,
     field: 'shared' | 'pendingShare' | 'meshRetained',
     value: boolean,
-    listedAt?: number
+    listedAt?: number, knownCid?: string
   ) {
     let changed: StoredArticle | null = null;
     await this.#update((records: StoredArticle[]) => {
@@ -470,7 +476,8 @@ export class LocalVault {
         changed = {
           ...record,
           [field]: value === true,
-          ...(listedAt === undefined ? {} : { listedAt })
+          ...(listedAt === undefined ? {} : { listedAt }),
+          ...(knownCid === undefined ? {} : {knownCid})
         };
         return changed;
       });
@@ -481,7 +488,8 @@ export class LocalVault {
     });
     return changed;
   }
-  setShared(hash: string, value: boolean, listedAt?: number) {
+  setShared(hash: string, value: boolean, listedAt?: number, knownCid?: string) {
+    if (knownCid !== undefined && !isSnapshotCid(knownCid)) throw new Error('Invalid saved IPFS address.');
     if (
       listedAt !== undefined &&
       (!Number.isSafeInteger(listedAt) ||
@@ -489,7 +497,7 @@ export class LocalVault {
         listedAt > this.now() + 60000)
     )
       throw new Error('Invalid listing timestamp.');
-    return this.flag(hash, 'shared', value, listedAt);
+    return this.flag(hash, 'shared', value, listedAt, knownCid);
   }
   retainForMesh(hash: string) {
     return this.flag(hash, 'meshRetained', true);

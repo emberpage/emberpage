@@ -1,15 +1,17 @@
 import { BoundaryError, errorMessage } from '../domain/errors.ts';
 import { Effect, Schema } from 'effect';
 import type { Article, PopularEntry, Rating, ShareResult, SavedCopySummary } from '../domain/types.ts';
-import type {PinningStatus} from '../domain/pinning.ts';
+import type {PinningStatus, RemotePinStatus} from '../domain/pinning.ts';
 interface LibraryEntry extends Omit<SavedCopySummary, 'blobHash'> {
   source: string;
 }
 export interface Replies {
   ACCEPT: boolean;
   PINNING_CONFIG: PinningStatus;
+  PINNING_FILE: RemotePinStatus;
   SAVE_PINNING: PinningStatus;
   REMOVE_PINNING: PinningStatus;
+  FORGET_PINNING_REQUESTS: boolean;
   CAPTURE: boolean;
   SAVE_PAGE: boolean;
   CONTRIBUTE: ShareResult;

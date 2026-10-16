@@ -1,4 +1,6 @@
 import { Deferred, Effect, Exit, Fiber, Schema, Semaphore } from "effect";
+import {isSnapshotRoute} from "../domain/routes.ts";
+import {isSnapshotCid} from "../domain/cid.ts";
 import { normalizeUrl } from "../domain/url.ts";
 import { encodeArticle } from "../domain/article.ts";
 import { filterCandidates, rankCandidates } from "../domain/candidates.ts";
@@ -43,7 +45,7 @@ interface CopyStore {
   setPending(hash: string, value: boolean): Promise<unknown>;
   retainForMesh(hash: string): Promise<unknown>;
   releaseFromMesh(blobHash: string): Promise<unknown>;
-  setShared(hash: string, value: boolean, listedAt: number): Promise<unknown>;
+  setShared(hash: string, value: boolean, listedAt: number, knownCid?: string): Promise<unknown>;
   deleteRecord(hash: string): Promise<unknown>;
   clear(): Promise<unknown>;
   resetContributions(): Promise<unknown>;
@@ -51,7 +53,7 @@ interface CopyStore {
 }
 interface ArchiveOptions {
   network: ArticleNetwork;
-  contributions: {list(): Promise<readonly {blobHash: string; size: number}[]>; disabled(blobHash: string): Promise<boolean>};
+  contributions: {list(): Promise<readonly {blobHash: string; size: number; cid?: string}[]>; disabled(blobHash: string): Promise<boolean>};
   copies: CopyStore;
   catalog: {
     ingest(listings: Listing[]): Promise<unknown>;
@@ -266,7 +268,7 @@ export class ArticleArchive {
         listing = yield* this.#network.publishListingEffect(copy, {cid:receipt.cid,blobHash:receipt.blobHash,size:receipt.size,routes:receipt.routes});
         const accepted = listing;
         yield* io(() =>
-          this.#copies.setShared(localId, true, accepted.createdAt),
+          this.#copies.setShared(localId, true, accepted.createdAt, accepted.cid),
         );
         yield* io(() => this.#catalog.ingest([accepted]));
         yield* io(() => this.#receipts.delete(copy.contentHash));
@@ -467,6 +469,20 @@ export class ArticleArchive {
         "This saved copy was removed. Open the original page and choose Find saved copies or Save article.",
       );
     return record;
+  });
+  readonly pinningTargetEffect = Effect.fn("ArticleArchive.pinningTarget")(function*(this: ArticleArchive, id: string) {
+    const copy = yield* this.recordEffect(id);
+    const pending = yield* io(() => this.#receipts.get(copy.contentHash));
+    const retained = (yield* io(() => this.#contributions.list())).find(row => row.blobHash === copy.blobHash && row.size === copy.size);
+    const receiptCid = pending?.blobHash === copy.blobHash && pending.size === copy.size &&
+      (pending.copyId ?? pending.blobHash) === (copy.id ?? copy.blobHash) ? pending.cid : undefined;
+    const cid = copy.knownCid ?? receiptCid ?? retained?.cid;
+    if (!cid || !isSnapshotCid(cid)) return yield* rejected("This copy has no known IPFS address. Sharing is a separate explicit action; no provider request was made.");
+    const hints = (yield* io(() => this.#catalog.list())).filter(listing => listing.cid === cid && listing.blobHash === copy.blobHash &&
+      listing.size === copy.size && listing.contentHash === copy.contentHash && listing.urlHash === copy.urlHash).flatMap(listing => listing.routes);
+    if (receiptCid === cid && pending?.routes) hints.push(...pending.routes);
+    const origins = [...new Set(hints.filter(isSnapshotRoute))].slice(0, 3);
+    return {blobHash: copy.blobHash, cid, ...(origins.length ? {origins} : {})};
   });
   readonly contributeEffect = Effect.fn("ArticleArchive.contribute")(function* (
     this: ArticleArchive, hash: string,

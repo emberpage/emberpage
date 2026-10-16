@@ -8,7 +8,7 @@ A separate standalone-browser WAN transfer passed in pass 22. Earlier public-rel
 
 Independent-network tests used synthetic copies and direct fixture listings. A subsequent live test published one original synthetic article through the production extension, discovered it through Nostr in a fresh browser, fetched and validated it through IPFS, cached it, opened the reader UI and verified offline reading. That discovery test used two local browsers and a seeded private archive; it does not add independent-network or native capture evidence. No user article or rating was published. Disposable browser profiles and local contributions were removed; the synthetic public listing remains subject to relay retention. Evidence is retained in `artifacts/final-qualification/live-result.json`.
 
-External pinning integration, Chrome Web Store submission and public dashboard hosting are not configured. The aggregator remains metadata-only. Browser pins are neither permanent nor anonymous.
+Optional BYOK standard IPFS pinning configuration and explicit request/status/cancel/recovery are implemented. Delivery pass 10 qualified the protocol and native background CORS against a disposable local HTTPS API fixture; no real provider account, compatibility, retention or independent retrieval is qualified. Providers must support CORS and be able to retrieve the exact CID through available routes. Provider-reported pinned is not an independently verified backup. Chrome Web Store submission and public dashboard hosting remain unconfigured. The aggregator remains metadata-only. Browser pins are neither permanent nor anonymous.
 
 ## Application checks
 

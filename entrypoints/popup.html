@@ -20,7 +20,7 @@
           <details id="pinning-settings" class="archive-about">
             <summary>Optional IPFS pinning service</summary>
             <form id="pinning-form">
-              <p class="quiet">Save your service's standard IPFS Pinning API settings on this device. This does not contact the service or back up articles yet.</p>
+              <p class="quiet">Save your service's standard IPFS Pinning API settings on this device. Saving settings does not contact the service. Request a pin from a saved article’s options.</p>
               <label for="pinning-endpoint">HTTPS API endpoint</label>
               <input id="pinning-endpoint" type="url" maxlength="2048" placeholder="https://provider.org/api" autocomplete="off" required />
               <label for="pinning-token">API token</label>
@@ -30,6 +30,12 @@
               <button id="save-pinning" type="submit" class="text-button">Save settings</button>
               <button id="remove-pinning" type="button" class="text-button" disabled>Remove settings</button>
             </form>
+            <details id="forget-pinning-history" class="archive-about">
+              <summary>Forget all local service request history</summary>
+              <p class="quiet">Only local tracking is removed. Service pins may remain. Future requests may create duplicates. Settings and saved articles stay.</p>
+              <button id="confirm-forget-pinning-history" class="text-button danger">Forget local request history</button>
+              <p id="pinning-history-state" class="quiet" role="status"></p>
+            </details>
           </details>
           <button id="pause-contribution" class="text-button">Pause contribution</button>
           <details id="reset-contributions" class="archive-about">

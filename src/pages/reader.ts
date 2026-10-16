@@ -1,6 +1,7 @@
 import { BoundaryError, errorMessage } from '../domain/errors.ts';
 import { Effect, Schema } from 'effect';
 import { ContributionChange } from '../domain/types.ts';
+import type {RemotePinStatus} from '../domain/pinning.ts';
 import type { Rating } from '../domain/types.ts';
 import { send, status, hostname, busy, element, control, sendEffect } from './ui.ts';
 import { sanitizeArticle } from '../extraction/sanitize.ts';
@@ -18,6 +19,62 @@ if (selected) {
 window.addEventListener('pagehide', () => {
   if (automaticInFlight && id) void send('CANCEL_AUTO', {id, selectionId}).catch(() => {});
 });
+const remoteControls = ['#request-remote-pin', '#refresh-remote-pin', '#cancel-remote-pin'] as const;
+let remoteReady = false, remoteInFlight = false, remoteVersion = 0;
+let remoteState: RemotePinStatus['state'] = 'none';
+const remoteMessages: Record<RemotePinStatus['state'], string> = {
+  none: 'No service pin requested for this file.', unknown: 'Request unconfirmed. It may exist at the service. Refresh to reconcile; no duplicate request will be sent.',
+  queued: 'Service last reported queued. The file is not confirmed pinned.', pinning: 'Service last reported pinning. Retrieval is in progress.',
+  pinned: 'Service last reported pinned. Independent retrieval has not been verified.', failed: 'Service last reported failure. Cancel this request before retrying.',
+  canceled: 'Service accepted removal of this pin request. Other copies may remain. You can request again.'
+};
+function remoteButtons() {
+  element('#forget-remote-pin').hidden = remoteState === 'none';
+  control('#confirm-forget-pin', 'button').disabled = remoteInFlight || removed;
+  control(remoteControls[0], 'button').disabled = remoteInFlight || !remoteReady || removed || !['none', 'canceled'].includes(remoteState);
+  for (const selector of remoteControls.slice(1)) control(selector, 'button').disabled = remoteInFlight || !remoteReady || removed || ['none', 'canceled'].includes(remoteState);
+}
+function remoteStatus(result: RemotePinStatus) {
+  remoteState = result.state;
+  element('#remote-pin-status').textContent = remoteMessages[result.state];
+  remoteButtons();
+}
+async function loadRemotePin(recovering = false) {
+  if ((remoteInFlight && !recovering) || removed) return;
+  const version = ++remoteVersion;
+  remoteReady = false; remoteButtons();
+  try {
+    const config = await send('PINNING_CONFIG');
+    const result = await send('PINNING_FILE', {id, operation: 'status'});
+    if (version !== remoteVersion || removed) return;
+    remoteReady = config.configured && (!result.endpoint || result.state === 'canceled' || config.endpoint === result.endpoint);
+    remoteStatus(result);
+    if (!remoteReady) element('#remote-pin-status').textContent = result.state === 'none'
+      ? 'Configure an optional service in the extension Options first.'
+      : 'Restore the original service and account settings to manage this recorded request.';
+  } catch {
+    if (version !== remoteVersion || removed) return;
+    remoteReady = false; remoteState = 'none'; remoteButtons();
+    element('#remote-pin-status').textContent = 'Pinning status unavailable. A known IPFS address and saved settings are required. Reopen after any current operation.';
+  }
+}
+
+async function changeRemotePin(operation: 'request' | 'refresh' | 'cancel' | 'forget') {
+  if (remoteInFlight) return;
+  remoteInFlight = true; remoteVersion++; remoteButtons();
+  element('#remote-pin-status').textContent = operation === 'forget' ? 'Removing the local request record…' : 'Contacting your configured service…';
+  try {remoteStatus(await send('PINNING_FILE', {id, operation}));}
+  catch {
+    await loadRemotePin(true);
+    element('#remote-pin-status').textContent = 'Service result unconfirmed. Check your connection and original service/account, then refresh. Your local article is unchanged.';
+  } finally {remoteInFlight = false; remoteButtons();}
+}
+for (const [index, operation] of (['request', 'refresh', 'cancel'] as const).entries()) {
+  const selector = remoteControls[index];
+  if (selector) control(selector, 'button').addEventListener('click', () => {void changeRemotePin(operation);});
+}
+control('#confirm-forget-pin', 'button').addEventListener('click', () => {void changeRemotePin('forget');});
+
 function showRating(rating: Rating) {
   element('#rating-summary').textContent =
     `${rating.upvotes} helpful • ${rating.downvotes} incomplete.`;
@@ -39,6 +96,7 @@ for (const [selector, value] of choices) {
     )
   );
 }
+element('#remote-pinning').addEventListener('toggle', () => {if (control('#remote-pinning', 'details').open && id) void loadRemotePin();});
 const refresh = control('#refresh-ratings', 'button');
 refresh.addEventListener('click', () =>
   void busy(
@@ -68,6 +126,7 @@ function markRemoved() {
   preserved = true;
   preserveButton.disabled = true;
   stopFile.disabled = true;
+  remoteButtons();
   preserveButton.textContent = 'Copy removed';
   element('#ipfs-status').textContent = 'This saved copy was removed. The open article remains readable. Reopen it from saved articles before sharing.';
   element('#ipfs-status').classList.remove('error');
@@ -110,6 +169,7 @@ const preserve = Effect.fn('Reader.preserve')(function* (version: number, automa
     element('#copy-ipfs').hidden = false;
     element('#copy-label').textContent = 'IPFS copy';
   }
+  if (result.cid && control('#remote-pinning', 'details').open) yield* Effect.promise(() => loadRemotePin());
   if (result.shared && result.cid) {
     sharedCopy = true;
     stopFile.hidden = false;

@@ -39,7 +39,7 @@ async function changePinning(remove = false) {
     const fields = {endpoint: pinningEndpoint.value, token: pinningToken.value};
     pinningToken.value = '';
     showPinning(remove ? await send('REMOVE_PINNING') : await send('SAVE_PINNING', fields));
-    $('#pinning-state').textContent = remove ? 'Pinning settings removed.' : 'Settings saved locally. No service contacted or articles backed up.';
+    $('#pinning-state').textContent = remove ? 'Pinning settings removed.' : 'Settings saved locally. Use Article options → Pin with your service to request a pin.';
   } catch {
     $('#pinning-state').textContent = 'Pinning settings could not be changed. Check the endpoint and enter a fresh token, or remove settings.';
     buttonAt('#remove-pinning').disabled = false;
@@ -47,6 +47,15 @@ async function changePinning(remove = false) {
 }
 control('#pinning-form', 'form').addEventListener('submit', event => {event.preventDefault(); void changePinning();});
 buttonAt('#remove-pinning').addEventListener('click', () => {void changePinning(true);});
+async function forgetPinningHistory() {
+  const button = buttonAt('#confirm-forget-pinning-history'); button.disabled = true;
+  try {
+    await send('FORGET_PINNING_REQUESTS');
+    $('#pinning-history-state').textContent = 'Local request history forgotten. Service pins may remain.';
+  } catch {$('#pinning-history-state').textContent = 'Request history could not be forgotten. Retry when the current service action finishes.';}
+  finally {button.disabled = false;}
+}
+buttonAt('#confirm-forget-pinning-history').addEventListener('click', () => {void forgetPinningHistory();});
 $('#pinning-settings').addEventListener('toggle', () => {if (!control('#pinning-settings', 'details').open) pinningToken.value = '';});
 $('#options').addEventListener('toggle', () => {if (!control('#options', 'details').open) pinningToken.value = '';});
 control('#pinning-form', 'form').addEventListener('invalid', () => {pinningToken.value = '';}, true);

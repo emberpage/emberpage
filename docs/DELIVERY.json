@@ -127,7 +127,7 @@
       "id": "pinning-lifecycle",
       "title": "Confirmed external pin lifecycle",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "docs/VERIFICATION.md:13",
       "acceptance": "Standard pin request carries the existing CID; queued/pinning/failed are distinguished from confirmed pinned; cancel/retry/offline states preserve local copy."
     },
