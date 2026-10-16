@@ -293,7 +293,7 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
       options.signal ? AbortSignal.any([options.signal, uploadSession.signal]) : uploadSession.signal)} : {}),
     maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64,
     maxIncomingMessageSize: 512 * 1024, maxOutgoingMessageSize: 512 * 1024,
-    sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2, sendBlocksTimeout: 10000});
+    sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2});
   const node = connected ?? storage;
   const fs = unixfs(node);
   const pins = new SnapshotPins(blocks instanceof ContributedBlocks ? blocks.localPins(datastore) : node.pins);

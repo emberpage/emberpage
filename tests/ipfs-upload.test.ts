@@ -76,7 +76,7 @@ const native = (blocks: MemoryBlockstore, sendFrame?: SendFrame) => withBitswap(
 }), {addresses: {listen: sendFrame ? ['/ip4/127.0.0.1/tcp/0/ws'] : []}, peerDiscovery: [],
   transports: [webSockets()], connectionEncrypters: [noise()], streamMuxers: [yamux()], services: {identify: identify()}
 }), {sendFrame, maxOutgoingMessageSize: 512 * 1024, maxIncomingMessageSize: 512 * 1024,
-  messageSendConcurrency: 2, sendBlocksMaxQueueLength: 4, sendBlocksTimeout: 10000});
+  messageSendConcurrency: 2, sendBlocksMaxQueueLength: 4});
 
 await test('native concurrent receivers obey aggregate encoded-frame pacing and complete exact payloads', {timeout: 30000}, async () => {
   const pacer = new IpfsUploadPacer(), sends: {bytes: number; at: number}[] = [];

@@ -48,7 +48,7 @@ const native = (blocks: MemoryBlockstore, contributing: boolean, onSend: () => v
   transports: [webSockets()], connectionEncrypters: [noise()], streamMuxers: [yamux()], services: {identify: identify()}
 }), {maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64,
   maxIncomingMessageSize: 524288, maxOutgoingMessageSize: 524288, sendBlocksMaxQueueLength: 4,
-  messageSendConcurrency: 2, sendBlocksTimeout: 10000,
+  messageSendConcurrency: 2,
   sendFrame: (_bytes, send, options) => {options.signal?.throwIfAborted(); onSend(); return Promise.resolve(send());}
 });
 

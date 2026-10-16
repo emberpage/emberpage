@@ -39,7 +39,7 @@ const native = (contributing = false, failFirstMuxer = false) => {
     }};
   }], services: {identify: identify()}
 }), {maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64, maxIncomingMessageSize: 512 * 1024,
-  maxOutgoingMessageSize: 512 * 1024, sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2, sendBlocksTimeout: 10000});
+  maxOutgoingMessageSize: 512 * 1024, sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2});
 };
 type Native = ReturnType<typeof native>;
 const address = (node: Native) => node.libp2p.getMultiaddrs()[0] ?? assert.fail('Native listener missing');

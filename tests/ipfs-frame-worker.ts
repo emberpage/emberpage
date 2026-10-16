@@ -22,7 +22,7 @@ const native = (publisher: boolean) => withBitswap(withLibp2pLight(createHeliaLi
 }), {addresses: {listen: publisher ? ['/ip4/127.0.0.1/tcp/0/ws'] : []}, peerDiscovery: [],
   transports: [webSockets()], connectionEncrypters: [noise()], streamMuxers: [yamux()], services: {identify: identify()}
 }), {maxOutgoingMessageSize: maximum, maxIncomingMessageSize: maximum, messageSendConcurrency: 2,
-  sendBlocksMaxQueueLength: 4, sendBlocksTimeout: 1000,
+  sendBlocksMaxQueueLength: 4,
   ...(publisher ? {sendFrame: (bytes: number, send: () => boolean, options: {signal?: AbortSignal}) => {
     options.signal?.throwIfAborted(); assert.ok(bytes <= maximum); frames.push(bytes); return Promise.resolve(send());
   }} : {})});
