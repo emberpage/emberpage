@@ -18,6 +18,7 @@ const Request = Schema.Union([
   Schema.Struct({action: Schema.Literal('PIN'), file: Schema.String.check(Schema.isMaxLength(MAX_ARTICLE_BYTES))}),
   Schema.Struct({action: Schema.Literal('READ'), listing: ListingFields, routes: Schema.optionalKey(ReaderRoutes)}),
   Schema.Struct({action: Schema.Literal('PAUSE')}),
+  Schema.Struct({action: Schema.Literals(['DISABLE', 'ENABLE']), blobHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))}),
   Schema.Struct({action: Schema.Literal('FORGET'), blobHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))}),
   Schema.Struct({action: Schema.Literal('CLEAR')}),
   Schema.Struct({action: Schema.Literal('RESET')}),
@@ -47,6 +48,12 @@ const handle = Effect.fn('Offscreen.mesh')(function* (input: unknown) {
     }
     case 'PAUSE':
       yield* mesh.pauseEffect();
+      return true;
+    case 'DISABLE':
+      yield* mesh.disableEffect(request.blobHash);
+      return true;
+    case 'ENABLE':
+      yield* mesh.enableEffect(request.blobHash);
       return true;
     case 'FORGET':
       yield* mesh.forgetEffect(request.blobHash);

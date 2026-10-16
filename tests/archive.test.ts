@@ -64,6 +64,7 @@ function fixture(
 ) {
   const calls: string[] = [];
   const retained = new Map<string, {blobHash: string; size: number}>();
+  const disabled = new Set<string>();
   const controls = {
     listings: [] as Listing[],
     files: new Map<string, ArticleCopy>(),
@@ -76,9 +77,16 @@ function fixture(
     reads: [] as Listing[],
     readRoutes: [] as (readonly string[] | undefined)[],
     forgotten: [] as string[],
-    failForget: false
+    failForget: false,
+    failDisable: false
   };
   const network: ArticleNetwork = {
+    disableEffect: hash => Effect.suspend(() => {
+      disabled.add(hash);
+      if (controls.failDisable) return Effect.fail(BoundaryError.from(new Error('Could not confirm file stopped')));
+      retained.delete(hash);
+      return Effect.void;
+    }),
     pauseEffect: options.pauseEffect ?? (() => Effect.sync(() => {calls.push('pause');})),
     forgetEffect: options.forgetEffect ?? (hash => Effect.suspend(() => {
       controls.forgotten.push(hash);
@@ -93,6 +101,7 @@ function fixture(
       ((copy) =>
         Effect.sync(() => {
           calls.push('pin');
+          disabled.delete(copy.blobHash);
           retained.set(copy.blobHash, {blobHash: copy.blobHash, size: copy.size});
           return {
             cid: cidFor(copy),
@@ -154,7 +163,7 @@ function fixture(
   const catalog = new CatalogLedger(database());
   const archive = new ArticleArchive({
     network,
-    contributions: {list: () => Promise.resolve([...retained.values()])},
+    contributions: {disabled: hash => Promise.resolve(disabled.has(hash)), list: () => Promise.resolve([...retained.values()])},
     copies: writer,
     receipts,
     catalog: {
@@ -1088,4 +1097,47 @@ await test('a damaged private canonical file cannot hide a healthy public recove
   assert.equal(entries[0]?.copyId, 'legacy:healthy');
   assert.equal((await archive.readEffect('legacy:healthy').pipe(Effect.runPromise)).article.title, 'recoverable catalog file');
   assert.equal((await archive.libraryEffect().pipe(Effect.runPromise)).length, 2, 'Damaged metadata stays visible for explicit removal');
+});
+
+await test('per-file stop preserves offline bytes and history, and explicit retry repins stale pending receipts', async () => {
+  const f = fixture();
+  const saved = await Effect.runPromise(f.archive.saveEffect(article('policy-public'), {share: true}));
+  const id = saved.copyId;
+  assert.ok(id);
+  const before = await f.writer.getRecord(id);
+  assert.ok(before);
+  f.controls.failDisable = true;
+  await assert.rejects(Effect.runPromise(f.archive.stopFileEffect(id)), /Could not confirm/);
+  const read = await Effect.runPromise(f.archive.readEffect(id));
+  assert.equal(read.servingOff, true);
+  assert.equal(read.shared, true);
+  assert.equal((await f.writer.getRecord(id))?.meshRetained, true);
+  assert.deepEqual((await f.writer.getRecord(id))?.bytes, before.bytes);
+  f.controls.failDisable = false;
+  await Effect.runPromise(f.archive.stopFileEffect(id));
+  assert.equal(await f.receipts.get(before.contentHash), null);
+  assert.equal((await f.writer.getRecord(id))?.meshRetained, false);
+  await f.receipts.put({copyId: id, contentHash: before.contentHash, blobHash: before.blobHash, size: before.size, pinned: true, cid: cidFor(before), routes});
+  const pinCount = f.calls.filter(call => call === 'pin').length;
+  const resumed = await Effect.runPromise(f.archive.contributeEffect(id));
+  assert.equal(resumed.shared, true);
+  assert.equal(f.calls.filter(call => call === 'pin').length, pinCount + 1);
+  assert.equal((await Effect.runPromise(f.archive.readEffect(id))).servingOff, false);
+  await Effect.runPromise(f.archive.stopFileEffect(id));
+  await f.receipts.put({copyId: id, contentHash: before.contentHash, blobHash: before.blobHash, size: before.size, pinned: true, cid: cidFor(before), routes});
+  const resaved = await Effect.runPromise(f.archive.saveEffect(before.article, {share: true}));
+  assert.equal(resaved.shared, true);
+  assert.equal(f.calls.filter(call => call === 'pin').length, pinCount + 2, 'Explicit save-and-share also replaces an OFF file stale pin receipt');
+});
+
+await test('successful file stop releases only that exact payload from archive eviction protection', async () => {
+  const f = fixture({maxWriterRecords: 2});
+  const first = await Effect.runPromise(f.archive.saveEffect(article('stopped oldest'), {share: true}));
+  const other = await Effect.runPromise(f.archive.saveEffect(article('retained other'), {share: true}));
+  assert.ok(first.copyId);
+  assert.ok(other.copyId);
+  await Effect.runPromise(f.archive.stopFileEffect(first.copyId));
+  await Effect.runPromise(f.archive.saveEffect(article('private new')));
+  assert.equal(await f.writer.getRecord(first.copyId), null);
+  assert.equal((await f.writer.getRecord(other.copyId))?.meshRetained, true);
 });

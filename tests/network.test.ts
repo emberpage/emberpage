@@ -46,6 +46,8 @@ function relay(handler:(frame:readonly unknown[],reply:(message:unknown)=>void,u
   return {Socket,trace,sockets};
 }
 const unusedIpfs = {
+  enableEffect: () => Effect.void,
+  disableEffect: () => Effect.void,
   pauseEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected pause'))),
   forgetEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected forget'))),
   resetEffect: () => Effect.fail(BoundaryError.from(new Error('Unexpected reset'))),

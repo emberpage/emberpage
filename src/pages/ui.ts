@@ -10,6 +10,7 @@ export interface Replies {
   SAVE_PAGE: boolean;
   CONTRIBUTE: ShareResult;
   STOP_MESH: boolean;
+  STOP_FILE: boolean;
   RESET_CONTRIBUTIONS: boolean;
   LOCAL_CATALOG: PopularEntry[];
   CATALOG: { entries: PopularEntry[]; warning?: string };
@@ -21,7 +22,7 @@ export interface Replies {
   SAVE: ShareResult;
   DISCARD: boolean;
   DRAFT: Article & { textContent: string };
-  READ: { article: Article; rating: Rating; shared?: boolean; copyId?: string; contentHash?: string };
+  READ: { article: Article; rating: Rating; shared?: boolean; servingOff?: boolean | null; retained?: boolean; copyId?: string; contentHash?: string };
   RATE: Rating;
   RATINGS: Rating & {warning?: string};
 }

@@ -854,3 +854,149 @@ await test('reset closes the publisher even when consent persistence fails and n
   assert.deepEqual(await f.ledger.list(), []);
   assert.equal(await f.consent.get(), false);
 });
+
+await test('file serving OFF survives release, restart and reset without consuming payload quota', async () => {
+  const name = crypto.randomUUID();
+  const ledger = new IpfsReservations({name, indexedDB});
+  await ledger.reserve(copy.blobHash, copy.size, cid);
+  await ledger.setDisabled(copy.blobHash, true);
+  assert.equal(await ledger.quarantined(), true);
+  await assert.rejects(ledger.reserve(copy.blobHash, copy.size, cid), /off for this file/);
+  await ledger.release(copy.blobHash);
+  const reopened = new IpfsReservations({name, indexedDB});
+  assert.deepEqual(await reopened.list(), []);
+  assert.equal(await reopened.disabled(copy.blobHash), true);
+  assert.equal(await reopened.quarantined(), false);
+  await reopened.setDisabled(copy.blobHash, false);
+  await reopened.reserve(copy.blobHash, copy.size, cid);
+});
+await test('failed file stop quarantines online resume and other shares until offline cleanup succeeds', async () => {
+  const f = fixture();
+  let fail = true;
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(),
+    createNode: async (contributing, offline, limit) => {
+      const native = await f.factory(contributing, offline, limit);
+      return {...native, unpin: async (value: string) => {
+        if (fail) throw new Error('Damaged pin');
+        await native.unpin(value);
+      }};
+    }});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  await assert.rejects(Effect.runPromise(node.disableEffect(copy.blobHash)), /Damaged pin/);
+  assert.equal(f.trace.at(-1), 'close');
+  assert.equal(await f.ledger.quarantined(), true);
+  const reopened = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(), createNode: f.factory});
+  await f.consent.set(true);
+  await assert.rejects(Effect.runPromise(reopened.resumeEffect()), /needs cleanup/);
+  await assert.rejects(Effect.runPromise(reopened.mirrorEffect(copy)), /off for this file/);
+  const other = await encodeArticle({...copy.article, capturedAt: copy.article.capturedAt + 1});
+  await assert.rejects(Effect.runPromise(reopened.mirrorEffect(other)), /needs cleanup/);
+  assert.equal((await f.ledger.list()).length, 1);
+  fail = false;
+  await Effect.runPromise(node.disableEffect(copy.blobHash));
+  assert.equal(f.trace.includes('maintenance'), true);
+  assert.equal(await f.ledger.disabled(copy.blobHash), true);
+  assert.deepEqual(await f.ledger.list(), []);
+  await Effect.runPromise(node.resetEffect());
+  assert.equal(await f.ledger.disabled(copy.blobHash), true);
+});
+
+await test('a delayed contribution policy read cannot recreate a publisher after Pause or Reset', async () => {
+  for (const action of ['pause', 'reset'] as const) {
+    const f = fixture();
+    await f.consent.set(true);
+    const gate = Promise.withResolvers<boolean>();
+    const started = Promise.withResolvers<void>();
+    const reservations = {
+      reserve: f.ledger.reserve.bind(f.ledger), release: f.ledger.release.bind(f.ledger),
+      list: f.ledger.list.bind(f.ledger), setDisabled: f.ledger.setDisabled.bind(f.ledger),
+      quarantined: () => {started.resolve(); return gate.promise;}
+    };
+    const node = new BrowserIpfs({reservations, consent: f.consent, createNode: f.factory,
+      readBudget: () => Promise.resolve(), resetStorage: () => Promise.resolve()});
+    const resumed = Effect.runPromise(node.resumeEffect());
+    await started.promise;
+    await Effect.runPromise(action === 'pause' ? node.pauseEffect() : node.resetEffect());
+    gate.resolve(false);
+    await assert.rejects(resumed, /Contribution stopped/);
+    assert.deepEqual(f.trace, []);
+    assert.equal(await f.consent.get(), false);
+  }
+});
+await test('OFF preferences are bounded without evicting intent or preventing an active file from stopping', async () => {
+  const name = crypto.randomUUID();
+  const rows = new IndexedRecords<{blobHash: string; size: number; disabled?: boolean}>({name, indexedDB, keyPath: 'blobHash'});
+  await rows.update(() => [
+    ...Array.from({length: 1000}, (_, i) => ({blobHash: i.toString(16).padStart(64, '0'), size: 0, disabled: true})),
+    {blobHash: copy.blobHash, size: copy.size}
+  ]);
+  const ledger = new IpfsReservations({name, indexedDB});
+  await ledger.setDisabled(copy.blobHash, true);
+  await ledger.release(copy.blobHash);
+  assert.equal(await ledger.disabled(copy.blobHash), true);
+  assert.deepEqual(await ledger.list(), []);
+  await assert.rejects(ledger.setDisabled('f'.repeat(64), true), /preference limit/);
+  await assert.rejects(ledger.reserve('f'.repeat(64), 1), /limit is full/);
+  assert.equal(await ledger.disabled('0'.repeat(64)), true);
+});
+await test('malformed contribution policies fail closed without resetting durable preferences', async () => {
+  const name = crypto.randomUUID();
+  const rows = new IndexedRecords<{blobHash: string; size: number; disabled: unknown}>({name, indexedDB, keyPath: 'blobHash'});
+  await rows.update(() => [{blobHash: copy.blobHash, size: 0, disabled: 'yes'}]);
+  const ledger = new IpfsReservations({name, indexedDB});
+  await assert.rejects(ledger.quarantined());
+  await assert.rejects(ledger.reserve(copy.blobHash, copy.size));
+  assert.equal((await rows.update(records => records))[0]?.disabled, 'yes');
+});
+await test('file preference write failure still physically pauses the publisher and preserves payload accounting', async () => {
+  const f = fixture();
+  const reservations = {
+    reserve: f.ledger.reserve.bind(f.ledger), release: f.ledger.release.bind(f.ledger),
+    list: f.ledger.list.bind(f.ledger), quarantined: f.ledger.quarantined.bind(f.ledger),
+    setDisabled: () => Promise.reject(new Error('Preference write failed'))
+  };
+  const node = new BrowserIpfs({reservations, consent: f.consent, createNode: f.factory, readBudget: () => Promise.resolve()});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  await assert.rejects(Effect.runPromise(node.disableEffect(copy.blobHash)), /Preference write failed/);
+  assert.equal(await f.consent.get(), false);
+  assert.equal(f.trace.at(-1), 'close');
+  assert.equal((await f.ledger.list()).length, 1);
+});
+await test('failed physical file stop keeps its publisher handle and OFF guard for an explicit retry', async () => {
+  const f = fixture();
+  let failing = true;
+  const node = new BrowserIpfs({reservations: f.ledger, consent: f.consent, readBudget: () => Promise.resolve(),
+    createNode: async (contributing, offline, limit) => {
+      const native = await f.factory(contributing, offline, limit);
+      return {...native,
+        unpin: async (value: string) => {if (failing) throw new Error('Damaged pin'); await native.unpin(value);},
+        close: async () => {if (failing) throw new Error('Physical stop failed'); await native.close();}
+      };
+    }});
+  await Effect.runPromise(node.mirrorEffect(copy));
+  await assert.rejects(Effect.runPromise(node.disableEffect(copy.blobHash)), /Physical stop failed/);
+  assert.equal(await f.ledger.quarantined(), true);
+  assert.equal(await f.ledger.disabled(copy.blobHash), true);
+  failing = false;
+  await Effect.runPromise(node.disableEffect(copy.blobHash));
+  assert.equal(f.trace.filter(value => value === 'contributor').length, 1);
+  assert.equal(f.trace.includes('maintenance'), false);
+  assert.equal(f.trace.at(-1), 'close');
+  assert.deepEqual(await f.ledger.list(), []);
+});
+
+await test('successful file stop preserves another retained file and the live publisher routes', async () => {
+  const f = fixture();
+  await Effect.runPromise(f.node.mirrorEffect(copy));
+  const other = await encodeArticle({...copy.article, capturedAt: copy.article.capturedAt + 1});
+  const otherCid = CID.createV1(0x55, await sha256.digest(other.bytes)).toString();
+  await f.ledger.reserve(other.blobHash, other.size, otherCid);
+  f.pins.add(otherCid);
+  await Effect.runPromise(f.node.disableEffect(copy.blobHash));
+  assert.equal(await f.consent.get(), true);
+  assert.equal(f.trace.includes('close'), false);
+  assert.equal(f.trace.includes('maintenance'), false);
+  assert.equal(f.pins.has(otherCid), true);
+  assert.deepEqual((await f.ledger.list()).map(record => record.blobHash), [other.blobHash]);
+  assert.equal(await f.ledger.disabled(copy.blobHash), true);
+});

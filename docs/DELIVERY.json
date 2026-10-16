@@ -63,7 +63,7 @@
       "id": "per-file-serving",
       "title": "Per-file serving override",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/application/archive.ts:530",
       "acceptance": "Turn serving off for a public copy without deleting its offline article; persisted opt-out survives rediscovery."
     },

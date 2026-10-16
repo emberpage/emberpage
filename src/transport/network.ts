@@ -33,6 +33,8 @@ const HASH = /^[a-f0-9]{64}$/;
 type IpfsFiles = {
   pauseEffect():Effect.Effect<void,Error>;
   forgetEffect(blobHash:string):Effect.Effect<void,Error>;
+  disableEffect(blobHash:string):Effect.Effect<void,Error>;
+  enableEffect(blobHash:string):Effect.Effect<void,Error>;
   clearEffect():Effect.Effect<void,Error>;
   resetEffect():Effect.Effect<void,Error>;
   mirrorEffect(copy:ArticleCopy):Effect.Effect<IpfsMirror,Error>;
@@ -76,6 +78,10 @@ export class EmberNetwork {
     if (!HASH.test(blobHash)) return yield* reject("Invalid article file hash.");
     yield* this.ipfs.forgetEffect(blobHash).pipe(Effect.mapError(failure));
   });
+  disableEffect = Effect.fn("EmberNetwork.disable")(function* (this: EmberNetwork, blobHash: string) {
+    if (!HASH.test(blobHash)) return yield* reject("Invalid article file hash.");
+    yield* this.ipfs.disableEffect(blobHash).pipe(Effect.mapError(failure));
+  });
   clearPinsEffect = Effect.fn("EmberNetwork.clearPins")(function* (
     this: EmberNetwork,
   ): Effect.fn.Return<void,NetworkError> {
@@ -89,6 +95,7 @@ export class EmberNetwork {
     copy: ArticleCopy,
   ): Effect.fn.Return<PinReceipt, NetworkError> {
     const verified = yield* io(() => decodeArticle(copy.bytes, {expected: copy, now: this.now()}));
+    yield* this.ipfs.enableEffect(verified.blobHash).pipe(Effect.mapError(failure));
     const mirror = yield* this.ipfs.mirrorEffect(verified).pipe(Effect.mapError(failure));
     if (!isSnapshotCid(mirror.cid) || !isSnapshotRoutes(mirror.routes) || mirror.size !== verified.size)
       return yield* reject("The IPFS pin receipt does not match this article.");

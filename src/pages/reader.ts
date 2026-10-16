@@ -41,6 +41,11 @@ refresh.addEventListener('click', () =>
   )
 );
 const preserveButton = control('#preserve-ipfs', 'button');
+const stopFile = control('#stop-file', 'button');
+stopFile.addEventListener('click', () => void busy(stopFile, async () => {
+  await send('STOP_FILE', {id});
+  status('Contribution is off for this file. Your saved article stays. Choose the sharing action to enable it again.');
+}));
 let preserved = false;
 let sharedCopy = false;
 let contributionVersion = 0;
@@ -51,6 +56,7 @@ function markRemoved() {
   removed = true;
   preserved = true;
   preserveButton.disabled = true;
+  stopFile.disabled = true;
   preserveButton.textContent = 'Copy removed';
   element('#ipfs-status').textContent = 'This saved copy was removed. The open article remains readable. Reopen it from saved articles before sharing.';
   element('#ipfs-status').classList.remove('error');
@@ -82,6 +88,7 @@ const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
   const keeping = sharedCopy;
   element('#ipfs-status').textContent = 'Preserving and announcing this copy…';
   const result = yield* sendEffect('CONTRIBUTE', { id });
+  if (result.pinned && !removed) stopFile.hidden = false;
   if (result.validationError) return yield* BoundaryError.from(undefined,result.validationError);
   if (result.cid) {
     const link = control('#ipfs-link', 'a');
@@ -93,6 +100,7 @@ const preserve = Effect.fn('Reader.preserve')(function* (version: number) {
   }
   if (result.shared && result.cid) {
     sharedCopy = true;
+    stopFile.hidden = false;
     element('#copy-label').textContent = 'Shared copy';
     element('#ratings').hidden = false;
     element('#rating-options').hidden = false;
@@ -142,7 +150,7 @@ copyIpfs.addEventListener('click', () => {
   });
 });
 const load = Effect.fn('Reader.load')(function* () {
-    const { article, rating, shared, copyId } = yield* sendEffect('READ', { id });
+    const { article, rating, shared, copyId, servingOff, retained } = yield* sendEffect('READ', { id });
     id = copyId ?? id;
     loaded = true;
     if (id && pendingRemovals.has(id)) markRemoved();
@@ -164,6 +172,9 @@ const load = Effect.fn('Reader.load')(function* () {
       article.url
     );
     sharedCopy = shared === true;
+    stopFile.hidden = !sharedCopy && !retained;
+    if (!removed && servingOff === true) element('#ipfs-status').textContent = 'Contribution is off for this file. Your saved article stays.';
+    if (!removed && servingOff === null) element('#ipfs-status').textContent = 'Contribution preference could not be read. Your saved article stays readable.';
     if (!removed) preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
     element('#copy-label').textContent = shared
       ? 'Shared copy'

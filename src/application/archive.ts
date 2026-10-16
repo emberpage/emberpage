@@ -42,6 +42,7 @@ interface CopyStore {
   listSummaries(url?: string): Promise<SavedCopySummary[]>;
   setPending(hash: string, value: boolean): Promise<unknown>;
   retainForMesh(hash: string): Promise<unknown>;
+  releaseFromMesh(blobHash: string): Promise<unknown>;
   setShared(hash: string, value: boolean, listedAt: number): Promise<unknown>;
   deleteRecord(hash: string): Promise<unknown>;
   clear(): Promise<unknown>;
@@ -49,7 +50,7 @@ interface CopyStore {
 }
 interface ArchiveOptions {
   network: ArticleNetwork;
-  contributions: {list(): Promise<readonly {blobHash: string; size: number}[]>};
+  contributions: {list(): Promise<readonly {blobHash: string; size: number}[]>; disabled(blobHash: string): Promise<boolean>};
   copies: CopyStore;
   catalog: {
     ingest(listings: Listing[]): Promise<unknown>;
@@ -200,6 +201,8 @@ export class ArticleArchive {
         ShareResult,
         Error
       > {
+        if (yield* io(() => this.#contributions.disabled(copy.blobHash)))
+          yield* this.#discardShareEffect(copy);
         if (!(yield* io(() => this.#copies.setPending(localId, true))))
           return yield* rejected(
             "This saved copy was removed. Open the original page and choose Save article again.",
@@ -464,6 +467,15 @@ export class ArticleArchive {
     return yield* this.#mutateCopy(copy.contentHash, this.#shareEffect(copy));
   });
 
+  readonly stopFileEffect = Effect.fn("ArticleArchive.stopFile")(function* (this: ArticleArchive, hash: string) {
+    const selected = yield* this.#summaryEffect(hash);
+    if (!selected) return yield* rejected("This saved copy was removed.");
+    yield* this.#mutateCopy(selected.contentHash, Effect.gen({self: this}, function* () {
+      yield* this.#network.disableEffect(selected.blobHash);
+      yield* io(() => this.#copies.releaseFromMesh(selected.blobHash));
+      yield* this.#discardShareEffect(selected);
+    }));
+  });
   readonly readEffect = Effect.fn("ArticleArchive.read")(function* (
     this: ArticleArchive,
     hash: string,
@@ -473,6 +485,8 @@ export class ArticleArchive {
     return {
       article: { ...record.article, content: inspected.content },
       shared: record.shared,
+      retained: record.meshRetained === true,
+      servingOff: yield* io(() => this.#contributions.disabled(record.blobHash).catch(() => null)),
       contentHash: record.contentHash,
       copyId: record.id ?? record.blobHash,
       rating: yield* io(() => this.#votes.summarize(record.contentHash)),

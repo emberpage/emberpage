@@ -189,6 +189,8 @@ interface Consent {
 }
 interface Reservations {
   reserve(blobHash: string, size: number, cid?: string): Promise<boolean>;
+  setDisabled(blobHash: string, disabled: boolean): Promise<void>;
+  quarantined(): Promise<boolean>;
   release(blobHash: string): Promise<void>;
   list(): Promise<{blobHash: string; size: number; cid?: string}[]>;
 }
@@ -278,7 +280,10 @@ export class BrowserIpfs {
     this.#createNode = createNode ?? ((contributing, offline, download) => createBrowserNode(contributing, offline, download, readBudget)); this.#timeoutMs = timeoutMs;
     this.#resetStorage = resetStorage;
   }
-  #contributor() {
+  async #contributor() {
+    const epoch = this.#epoch;
+    if (await this.#reservations.quarantined()) throw new Error('A disabled contribution needs cleanup. Retry stopping that file or reset contributions.');
+    if (epoch !== this.#epoch || this.#maintenance) throw new Error('Contribution stopped. Your saved copy is safe.');
     return this.#publisher ??= this.#createNode(true).catch(error => {this.#publisher = undefined; throw error;});
   }
   readonly resumeEffect = Effect.fn('BrowserIpfs.resume')(function*(this: BrowserIpfs) {
@@ -389,28 +394,47 @@ export class BrowserIpfs {
       return copy;
     }).pipe(Effect.timeoutOrElse({duration: this.#timeoutMs, orElse: () => reject('Article download timed out.')})));
   });
-  readonly #remove = Effect.fn('BrowserIpfs.removePins')(function*(this: BrowserIpfs, blobHash?: string) {
+  readonly #remove = Effect.fn('BrowserIpfs.removePins')(function*(this: BrowserIpfs, blobHash?: string, disable = false) {
     return yield* Effect.scoped(Effect.gen({self: this}, function*() {
       yield* Effect.acquireRelease(Effect.suspend(() => this.#pending.size || this.#reads || this.#maintenance
         ? reject('Wait for the current mesh operation to finish.') : Effect.sync(() => {this.#maintenance = true; this.#epoch++;})),
         () => Effect.sync(() => {this.#maintenance = false;}));
-      const records = yield* io(() => this.#reservations.list());
-      const selected = blobHash === undefined ? records : records.filter(record => record.blobHash === blobHash);
-      if (!selected.length && blobHash !== undefined) return;
-      if (selected.length || blobHash === undefined) {
-        const publisher = this.#publisher;
-        const node = publisher ? yield* io(() => publisher) :
-          yield* Effect.acquireRelease(io(() => this.#createNode(true, true)), node => Effect.promise(() => node.close()));
-        for (const record of selected) {
-          const cid = record.cid;
-          if (cid && (yield* io(() => node.isPinned(cid)))) yield* io(() => node.unpin(cid));
+      yield* Effect.gen({self: this}, function* () {
+        if (disable && blobHash !== undefined) {
+          yield* io(() => this.#reservations.setDisabled(blobHash, true));
         }
-        yield* io(() => node.collect());
-        for (const record of selected) yield* io(() => this.#reservations.release(record.blobHash));
-      }
-      if (selected.length === records.length) {
-        yield* this.#stop();
-      }
+        const records = yield* io(() => this.#reservations.list());
+        const selected = blobHash === undefined ? records : records.filter(record => record.blobHash === blobHash);
+        if (!selected.length && blobHash !== undefined) return;
+        if (selected.length || blobHash === undefined) {
+          const publisher = this.#publisher;
+          const node = publisher ? yield* io(() => publisher) :
+            yield* Effect.acquireRelease(io(() => this.#createNode(true, true)), node => Effect.promise(() => node.close()));
+          for (const record of selected) {
+            const cid = record.cid;
+            if (cid && (yield* io(() => node.isPinned(cid)))) yield* io(() => node.unpin(cid));
+          }
+          yield* io(() => node.collect());
+          for (const record of selected) yield* io(() => this.#reservations.release(record.blobHash));
+        }
+        if (selected.length === records.length) {
+          yield* this.#stop();
+        }
+      }).pipe(Effect.catch(error => Effect.gen({self: this}, function* () {
+        if (disable) yield* this.#stop();
+        return yield* Effect.fail(error);
+      })));
+    })).pipe(Effect.uninterruptible);
+  });
+  readonly disableEffect = Effect.fn('BrowserIpfs.disable')(function*(this: BrowserIpfs, blobHash: string) {
+    yield* this.#remove(blobHash, true);
+  });
+  readonly enableEffect = Effect.fn('BrowserIpfs.enable')(function*(this: BrowserIpfs, blobHash: string) {
+    yield* Effect.scoped(Effect.gen({self: this}, function* () {
+      yield* Effect.acquireRelease(Effect.suspend(() => this.#maintenance || this.#pending.size
+        ? reject('Wait for the current mesh operation to finish.') : Effect.sync(() => {this.#maintenance = true; this.#epoch++;})),
+        () => Effect.sync(() => {this.#maintenance = false;}));
+      yield* io(() => this.#reservations.setDisabled(blobHash, false));
     })).pipe(Effect.uninterruptible);
   });
   readonly forgetEffect = Effect.fn('BrowserIpfs.forget')(function*(this: BrowserIpfs, blobHash: string) {

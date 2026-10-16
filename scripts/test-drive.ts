@@ -687,10 +687,16 @@ const scenarios = [
         assert.equal(await reading.locator('#preserve-ipfs').textContent(), 'Keep available');
         assert.ok((await reading.locator('#article').textContent() || '').length >= 1000);
       }
+      record('Native per-file STOP_FILE persists an OFF tombstone without deleting article bytes or publishing.');
+      await activate(reading, '#stop-file');
+      await reading.getByText('Contribution is off for this file. Your saved article stays. Choose the sharing action to enable it again.', {exact: true}).waitFor();
+      assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), false);
+      assert.ok((await reading.locator('#article').textContent() || '').length >= 1000);
       const reopened = await browser().newPage();
       await reopened.goto(reading.url());
       await reopened.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.disabled === false);
       assert.equal(await reopened.locator('#preserve-ipfs').textContent(), 'Keep available');
+      assert.match(await reopened.locator('#ipfs-status').textContent() || '', /off for this file/);
       assert.doesNotMatch(await reopened.locator('#ipfs-status').textContent() || '', /contributes while running/);
       await reading.screenshot({path: 'artifacts/reader-reset-live.png', fullPage: true});
       const other = await seededSave({title: 'Unrelated live reader'});
@@ -702,6 +708,22 @@ const scenarios = [
       assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), true);
       assert.equal(await otherReader.locator('#preserve-ipfs').isDisabled(), false, 'Targeted removal leaves unrelated reader untouched');
       assert.equal(await otherReader.locator('#preserve-ipfs').textContent(), 'Share on IPFS');
+      assert.equal(await otherReader.locator('#stop-file').isVisible(), false, 'Never-shared private copy does not imply contribution');
+      record('Synthetic partial CONTRIBUTE reply: pinned locally, publication rejected; no public write. Stop must remain available.');
+      await otherReader.evaluate(() => {
+        const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+        Object.defineProperty(chrome.runtime, 'sendMessage', {configurable: true, value(message: {action?: string}) {
+          return message.action === 'CONTRIBUTE'
+            ? Promise.resolve({ok: true, data: {shared: false, pinned: true, shareError: 'Synthetic publication rejected'}})
+            : original(message); }});
+      });
+      await activate(otherReader, '#preserve-ipfs');
+      await otherReader.getByText('Retry sharing', {exact: true}).waitFor();
+      assert.equal(await otherReader.locator('#stop-file').isVisible(), true, 'Unlisted explicit pin remains stoppable');
+      await activate(otherReader, '#stop-file');
+      await otherReader.getByText('Contribution is off for this file. Your saved article stays. Choose the sharing action to enable it again.', {exact: true}).waitFor();
+      assert.equal(await otherReader.locator('#preserve-ipfs').textContent(), 'Share on IPFS');
+
       await successful('CLEAR');
       await otherReader.getByText('Copy removed', {exact: true}).waitFor();
       assert.equal(await otherReader.locator('#preserve-ipfs').isDisabled(), true);
@@ -783,7 +805,9 @@ const scenarios = [
       assert.deepEqual(libraryAfter.map(({pendingShare: _pending, ...record}) => record), libraryBefore.map(({pendingShare: _pending, ...record}) => record));
       assert.ok(libraryAfter.every(record => !record.pendingShare));
       const bodiesAfter = await Promise.all(libraryAfter.map(record => successful('READ', {id: record.id})));
-      assert.deepEqual(bodiesAfter, bodiesBefore, 'Reset preserves both readable article bodies and historical shared status');
+      assert.ok(bodiesBefore.some(record => record.retained === true), 'Reset fixture includes a retained contribution');
+      assert.ok(bodiesAfter.every(record => record.retained === false), 'Reset releases retained contribution intent');
+      assert.deepEqual(bodiesAfter.map(({retained: _retained, ...record}) => record), bodiesBefore.map(({retained: _retained, ...record}) => record), 'Reset preserves readable article bodies, historical shared status and per-file preferences');
       const preserved = await popup.evaluate(async id => {
         const [readerValue, budgetValue, receipt] = await Promise.all([
           ['emberpage-articles-v1', id] as const, ['emberpage-mesh-read-budget-v1', 'reads'] as const, ['emberpage-ipfs-shares-v2', undefined] as const

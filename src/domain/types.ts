@@ -114,6 +114,7 @@ export interface PopularEntry {
 export interface ArticleNetwork {
   pauseEffect(): Effect.Effect<void, Error>;
   forgetEffect(blobHash: string): Effect.Effect<void, Error>;
+  disableEffect(blobHash: string): Effect.Effect<void, Error>;
   clearPinsEffect(): Effect.Effect<void, Error>;
   resetPinsEffect(): Effect.Effect<void, Error>;
   pinEffect(copy: ArticleCopy): Effect.Effect<PinReceipt, Error>;

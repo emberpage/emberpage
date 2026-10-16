@@ -6,7 +6,8 @@ import { BoundaryError, IpfsQuotaError } from '../domain/errors.ts';
 const reservationSchema = Schema.Struct({
   blobHash: Schema.String,
   size: Schema.Int,
-  cid: Schema.optionalKey(Schema.String)
+  cid: Schema.optionalKey(Schema.String),
+  disabled: Schema.optionalKey(Schema.Boolean)
 });
 type Reservation = typeof reservationSchema.Type;
 const readBudgetSchema = Schema.Struct({
@@ -87,10 +88,12 @@ export class IpfsReservations {
           )
             throw new Error('Invalid IPFS reservation.');
           let created = false;
-          await this.#records.update((records) => {
+          await this.#records.update((raw) => {
+            const records = this.#validate(raw);
             const existing = records.find(
               (record) => record.blobHash === blobHash
             );
+            if (existing?.disabled) throw new Error('Contribution is off for this file. Explicitly enable it before sharing.');
             if (existing && existing.size !== size)
               throw new Error('Conflicting IPFS reservation.');
             created = !existing;
@@ -98,7 +101,8 @@ export class IpfsReservations {
               (record) => record.blobHash !== blobHash
             );
             if (
-              others.length >= 100 ||
+              (!existing && others.filter(record => record.disabled).length >= 1000) ||
+              others.filter(record => record.size > 0).length >= 100 ||
               others.reduce((sum, record) => sum + record.size, 0) + size >
                 16 * 1024 * 1024
             )
@@ -115,13 +119,40 @@ export class IpfsReservations {
       })
     );
   }
-  list() {
-    return this.#records.update((records) => records);
+  async list() {
+    return (await this.#records.update(records => this.#validate(records))).filter(record => record.size > 0);
+  }
+  #validate(records: Reservation[]) {
+    if (records.length > 1100 || JSON.stringify(records).length > 256 * 1024) throw new Error('Invalid IPFS contribution policy size.');
+    return records.map(record => {
+      const value = Schema.decodeUnknownSync(reservationSchema)(record);
+      if (!/^[a-f0-9]{64}$/.test(value.blobHash) || value.size < 0 || value.size > MAX_ARTICLE_BYTES ||
+        (value.size === 0 && !value.disabled) || (value.cid !== undefined && value.cid.length > 128)) throw new Error('Invalid IPFS contribution policy.');
+      return value;
+    });
+  }
+  async disabled(blobHash: string) {
+    return (await this.#records.update(records => this.#validate(records))).some(record => record.blobHash === blobHash && record.disabled);
+  }
+  async quarantined() {
+    return (await this.list()).some(record => record.disabled);
+  }
+  async setDisabled(blobHash: string, disabled: boolean) {
+    if (!/^[a-f0-9]{64}$/.test(blobHash)) throw new Error('Invalid IPFS contribution policy.');
+    await this.#records.update(raw => {
+      const records = this.#validate(raw);
+      const current = records.find(record => record.blobHash === blobHash);
+      if (disabled && !current && records.filter(record => record.disabled).length >= 1000)
+        throw new Error('The per-file contribution preference limit is full. Pause all contributions instead.');
+      const others = records.filter(record => record.blobHash !== blobHash);
+      if (!disabled && !current?.size) return others;
+      return [...others, {...current, blobHash, size: current?.size ?? 0, disabled}];
+    });
   }
   release(blobHash: string) {
     return this.#records
-      .update((records) =>
-        records.filter((record) => record.blobHash !== blobHash)
+      .update((raw) =>
+        this.#validate(raw).flatMap(record => record.blobHash !== blobHash ? [record] : record.disabled ? [{blobHash, size: 0, disabled: true}] : [])
       )
       .then(() => undefined);
   }

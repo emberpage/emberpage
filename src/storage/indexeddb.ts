@@ -478,6 +478,10 @@ export class LocalVault {
   retainForMesh(hash: string) {
     return this.flag(hash, 'meshRetained', true);
   }
+  async releaseFromMesh(blobHash: string) {
+    await this.#prepare();
+    await this.store.update(records => records.map(record => record.blobHash === blobHash ? {...record, meshRetained: false} : record));
+  }
   setPending(hash: string, value: boolean) {
     return this.flag(hash, 'pendingShare', value);
   }

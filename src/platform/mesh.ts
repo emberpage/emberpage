@@ -73,6 +73,12 @@ export class BrowserMeshClient {
   readonly forgetEffect = Effect.fn('Mesh.forget')(function* (this: BrowserMeshClient, blobHash: string) {
     yield* this.#request('FORGET', {blobHash});
   });
+  readonly disableEffect = Effect.fn('Mesh.disable')(function* (this: BrowserMeshClient, blobHash: string) {
+    yield* this.#request('DISABLE', {blobHash});
+  });
+  readonly enableEffect = Effect.fn('Mesh.enable')(function* (this: BrowserMeshClient, blobHash: string) {
+    yield* this.#request('ENABLE', {blobHash});
+  });
   readonly clearEffect = Effect.fn('Mesh.clear')(function* (this: BrowserMeshClient) {
     yield* this.#request('CLEAR');
   });

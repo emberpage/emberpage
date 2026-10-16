@@ -56,6 +56,7 @@ const messageSchema = Schema.Union([
   Schema.Struct({...command("LIBRARY"), url: Schema.optionalKey(Schema.String)}),
   Schema.Struct({ ...command("READ"), id }),
   Schema.Struct({ ...command("CONTRIBUTE"), id }),
+  Schema.Struct({ ...command("STOP_FILE"), id }),
   Schema.Struct({ ...command("OPEN_COPY"), id }),
   Schema.Struct({
     ...command("DELETE"),
@@ -139,6 +140,9 @@ export function startBackground() {
         return yield* archive.libraryEffect(message.url);
       case "CONTRIBUTE":
         return yield* archive.contributeEffect(message.id);
+      case "STOP_FILE":
+        yield* contributionChanged(archive.stopFileEffect(message.id), "stopped", message.id);
+        return true;
       case "READ":
         return yield* archive.readEffect(message.id);
       case "OPEN_COPY":
