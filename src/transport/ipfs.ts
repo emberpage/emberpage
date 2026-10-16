@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Schema } from 'effect';
+import { Deferred, Effect, Exit, Schema, Semaphore } from 'effect';
 import { createHeliaLight } from 'helia';
 import { delegatedHTTPRouter } from '@helia/delegated-routing-client';
 import { withLibp2pLight } from '@helia/libp2p';
@@ -33,6 +33,36 @@ const reject = (message: string) => Effect.fail(BoundaryError.from(new Error(mes
 const pauseNotSaved = (cause: unknown) => BoundaryError.from(cause,
   'Contribution stopped for this session, but the pause could not be saved. It may resume after restart; retry pausing or resetting contributions.');
 const BYTE_LIMIT = 32 * 1024 * 1024;
+
+/** Aggregate native send pacing; encoded data-bearing frames, not socket overhead. */
+export class IpfsUploadPacer {
+  readonly #gate = Semaphore.makeUnsafe(1);
+  readonly #now: () => number;
+  readonly #wait: (milliseconds: number) => Effect.Effect<void, BoundaryError>;
+  #availableAt = 0;
+  #waiting = 0;
+  constructor({now = () => performance.now(), wait = (milliseconds: number) => Effect.sleep(milliseconds)}: {
+    now?: () => number; wait?: (milliseconds: number) => Effect.Effect<void, BoundaryError>
+  } = {}) {this.#now = now; this.#wait = wait;}
+  readonly sendEffect = Effect.fn('IpfsUploadPacer.send')(function*(this: IpfsUploadPacer, bytes: number, send: () => boolean, signal?: AbortSignal) {
+    yield* Effect.try({try: () => signal?.throwIfAborted(), catch: cause => BoundaryError.from(cause)});
+    yield* Schema.decodeUnknownEffect(Schema.Int.check(Schema.isBetween({minimum: 1, maximum: 512 * 1024})))(bytes)
+      .pipe(Effect.mapError(cause => BoundaryError.from(cause)));
+    return yield* Effect.acquireUseRelease(
+      Effect.suspend(() => this.#waiting >= 2 ? reject('The mesh upload queue is full.') : Effect.sync(() => {this.#waiting++;})),
+      () => this.#gate.withPermit(Effect.gen({self: this}, function* () {
+        yield* this.#wait(Math.max(0, this.#availableAt - this.#now()));
+        // Invoke the native synchronous send under the permit, without a promise gap.
+        return yield* Effect.try({try: () => {
+          signal?.throwIfAborted();
+          const writable = send();
+          this.#availableAt = this.#now() + bytes * 1000 / (256 * 1024);
+          return writable;
+        }, catch: cause => BoundaryError.from(cause)});
+      })),
+      () => Effect.sync(() => {this.#waiting--;}));
+  });
+}
 
 /** A native pin walker can inspect local blocks, never fetch or announce them. */
 class PinBlocks extends BaseBlockstore {
@@ -211,7 +241,9 @@ const resetBrowserStorage = async (): Promise<void> => {
   await new IDBBlockstore('emberpage-mesh-blocks-v1').destroy();
   await new IDBDatastore('emberpage-mesh-node-v1').destroy();
 };
-const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}, readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>): Promise<MeshNode> => {
+type UploadFrame = (bytes: number, send: () => boolean, signal: AbortSignal) => Promise<boolean>;
+const createBrowserNode = async (contributing: boolean, offline = false, download: DownloadLimit = {maximumBytes: MAX_ARTICLE_BYTES + MAX_IPFS_DAG_OVERHEAD}, readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>, upload: UploadFrame): Promise<MeshNode> => {
+  const uploadSession = new AbortController();
   const datastore = contributing ? new IDBDatastore('emberpage-mesh-node-v1') : new MemoryDatastore();
   const blocks = contributing ? new ContributedBlocks('emberpage-mesh-blocks-v1', offline ? undefined : readBudget) : new ReceivedBlocks(download);
   const closeStores = async () => {
@@ -234,7 +266,9 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
     connectionEncrypters: [noise()], streamMuxers: [yamux()],
     peerDiscovery: contributing ? [bootstrap({list: [...PUBLIC_BOOTSTRAP_ROUTES]})] : [],
     services: {ping: ping(), identify: identify(), identifyPush: identifyPush(), ...(contributing ? {dht: kadDHT({clientMode: true})} : {})}
-  }), {maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64,
+  }), {...(contributing ? {sendFrame: (bytes: number, send: () => boolean, options: {signal?: AbortSignal}) => upload(bytes, send,
+      options.signal ? AbortSignal.any([options.signal, uploadSession.signal]) : uploadSession.signal)} : {}),
+    maxInboundStreams: 4, maxOutboundStreams: 4, maxWantlistSize: 64,
     maxIncomingMessageSize: 512 * 1024, maxOutgoingMessageSize: 512 * 1024,
     sendBlocksMaxQueueLength: 4, messageSendConcurrency: 2, sendBlocksTimeout: 10000});
   connectionCount = () => connected?.libp2p.getConnections().length ?? 0;
@@ -242,6 +276,7 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
   const fs = unixfs(node);
   const pins = new SnapshotPins(blocks instanceof ContributedBlocks ? blocks.localPins(datastore) : node.pins);
   const close = async () => {
+    uploadSession.abort(new Error('Mesh upload session closed.'));
     for (const connection of connected?.libp2p.getConnections() ?? []) connection.abort(new Error('Mesh session closed.'));
     await node.stop();
     await closeStores();
@@ -272,12 +307,12 @@ export class BrowserIpfs {
   #maintenance = false;
   #epoch = 0;
   readonly #pending = new Map<string, Deferred.Deferred<IpfsMirror, BoundaryError>>();
-  constructor({reservations, consent, createNode, readBudget, resetStorage = resetBrowserStorage, timeoutMs = 60000}: {
+  constructor({reservations, consent, createNode, readBudget, upload = () => Promise.reject(new Error('The mesh upload scheduler is unavailable.')), resetStorage = resetBrowserStorage, timeoutMs = 60000}: {
     reservations: Reservations; consent?: Consent; createNode?: (contributing: boolean, offline?: boolean, download?: DownloadLimit) => Promise<MeshNode>;
-    readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>; resetStorage?: () => Promise<void>; timeoutMs?: number;
+    readBudget: (bytes: number, signal?: AbortSignal) => Promise<void>; upload?: UploadFrame; resetStorage?: () => Promise<void>; timeoutMs?: number;
   }) {
     this.#reservations = reservations; this.#consent = consent ?? consentStore();
-    this.#createNode = createNode ?? ((contributing, offline, download) => createBrowserNode(contributing, offline, download, readBudget)); this.#timeoutMs = timeoutMs;
+    this.#createNode = createNode ?? ((contributing, offline, download) => createBrowserNode(contributing, offline, download, readBudget, upload)); this.#timeoutMs = timeoutMs;
     this.#resetStorage = resetStorage;
   }
   async #contributor() {

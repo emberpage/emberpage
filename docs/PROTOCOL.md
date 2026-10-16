@@ -77,7 +77,8 @@ Only verified survivors merge by content hash. Rank by `(up-down+2)/(ageHours+2)
 | Article archive | 200 exact files / 32 MiB logical records / 32 MiB expanded JSON |
 | Shared IPFS snapshots | 100 records / 16 MiB snapshot payloads |
 | IPFS block store | 32 MiB actual block bytes |
-| Mesh block reads/serving | Durable 64 MiB hourly window; aggregate 256 KiB/s read pacing; backlog ≤8 seconds |
+| Mesh block reads | Durable 64 MiB hourly window; aggregate 256 KiB/s read pacing; backlog ≤8 seconds |
+| Mesh outbound data frames | Aggregate 256 KiB/s encoded Bitswap frames; maximum 512 KiB burst/frame; two admitted sends; excludes control-only messages and socket/framing overhead |
 | Discovery ledger | 1,000 listings / 2 MiB |
 | Vote ledger | 5,000 events / 4 MiB |
 | Pending receipts | 20 records / 256 KiB |

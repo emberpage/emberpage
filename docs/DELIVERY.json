@@ -87,7 +87,7 @@
       "id": "upload-rate",
       "title": "Actual outbound upload rate bound",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/transport/ipfs.ts:86",
       "acceptance": "Measured aggregate outbound payload rate stays within the documented cap under concurrent peers; blockstore pacing alone is not proof."
     },

@@ -1,0 +1,130 @@
+diff --git a/dist/src/index.d.ts b/dist/src/index.d.ts
+index 5c8e5777b079ccf02942d736cee74ec4ed5d6d5f..522e7d22bbea54d39925c6928036429ee78f76a9 100644
+--- a/dist/src/index.d.ts
++++ b/dist/src/index.d.ts
+@@ -68,6 +68,9 @@ export interface BitswapComponents {
+     metrics?: Metrics;
+ }
+ export interface BitswapOptions {
++  /** Optionally schedules the synchronous send of each encoded data-bearing frame. */
++  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
++
+     /**
+      * This is the maximum number of concurrent inbound bitswap streams that are
+      * allowed
+diff --git a/dist/src/network.d.ts b/dist/src/network.d.ts
+index 6e8589b4857b2b7f7a06916ecb6724ba115e658e..18e58cb68f237fe3810320bee2697391a54635cd 100644
+--- a/dist/src/network.d.ts
++++ b/dist/src/network.d.ts
+@@ -34,6 +34,7 @@ export type BitswapNetworkWantProgressEvents = ProgressEvent<'bitswap:send-wantl
+ }> | ProgressEvent<'bitswap:find-providers', CID> | ProgressEvent<'bitswap:found-provider', BitswapProvider> | BitswapNetworkProgressEvents | RoutingFindProvidersProgressEvents | BlockBrokerGetBlockProgressEvents;
+ export type BitswapNetworkNotifyProgressEvents = BitswapNetworkProgressEvents | ProgressEvent<'bitswap:send-block', PeerId>;
+ export interface NetworkInit {
++    sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>;
+     maxInboundStreams?: number;
+     maxOutboundStreams?: number;
+     messageReceiveTimeout?: number;
+@@ -79,6 +80,7 @@ export declare class Network extends TypedEventEmitter<NetworkEvents> {
+     private readonly runOnLimitedConnections;
+     private readonly maxOutgoingMessageSize;
+     private readonly maxIncomingMessageSize;
++    private readonly sendFrame;
+     constructor(components: NetworkComponents, init?: NetworkInit);
+     start(): Promise<void>;
+     stop(): Promise<void>;
+diff --git a/dist/src/network.js b/dist/src/network.js
+index e9b533bb6f40df22b4510fab35f5ebc586c10caf..1044fa556be829b16b19fd8cf8c90b5c031e6707 100644
+--- a/dist/src/network.js
++++ b/dist/src/network.js
+@@ -42,6 +42,7 @@ export class Network extends TypedEventEmitter {
+     runOnLimitedConnections;
+     maxOutgoingMessageSize;
+     maxIncomingMessageSize;
++    sendFrame;
+     constructor(components, init = {}) {
+         super();
+         this.log = components.logger.forComponent('helia:bitswap:network');
+@@ -50,6 +51,7 @@ export class Network extends TypedEventEmitter {
+         this.protocols = init.protocols ?? [BITSWAP_120];
+         this.registrarIds = [];
+         this.running = false;
++        this.sendFrame = init.sendFrame;
+         // bind event listeners
+         this._onStream = this._onStream.bind(this);
+         this.maxInboundStreams = init.maxInboundStreams ?? DEFAULT_MAX_INBOUND_STREAMS;
+@@ -253,7 +255,15 @@ export class Network extends TypedEventEmitter {
+             await stream.closeRead(options);
+             try {
+                 for (const buf of splitMessage(message, this.maxOutgoingMessageSize)) {
+-                    if (!stream.send(lp.encode.single(buf))) {
++                    const send = () => {
++                        options.signal?.throwIfAborted();
++                        if (!this.running) throw new Error('network stopped before send');
++                        return stream.send(lp.encode.single(buf));
++                    };
++                    const writable = message.blocks.size > 0 && this.sendFrame != null
++                        ? await this.sendFrame(buf.byteLength, send, options)
++                        : send();
++                    if (!writable) {
+                         await stream.onDrain(options);
+                     }
+                 }
+diff --git a/src/index.ts b/src/index.ts
+index 815c8fbd37c906859c0de0fce74f25462f187835..657c0899bb3d814045329a4eaf8621fb15e34c71 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -89,6 +89,9 @@ export interface BitswapComponents {
+ }
+ 
+ export interface BitswapOptions {
++  /** Optionally schedules the synchronous send of each encoded data-bearing frame. */
++  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
++
+   /**
+    * This is the maximum number of concurrent inbound bitswap streams that are
+    * allowed
+diff --git a/src/network.ts b/src/network.ts
+index a29fe9f39dc6f08fb03591a81566d7d5bc506037..a868437e06f2936cf1251687762ef37f006e9cd5 100644
+--- a/src/network.ts
++++ b/src/network.ts
+@@ -67,6 +67,7 @@ export type BitswapNetworkNotifyProgressEvents =
+   ProgressEvent<'bitswap:send-block', PeerId>
+ 
+ export interface NetworkInit {
++  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
+   maxInboundStreams?: number
+   maxOutboundStreams?: number
+   messageReceiveTimeout?: number
+@@ -136,6 +137,7 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
+   private readonly runOnLimitedConnections: boolean
+   private readonly maxOutgoingMessageSize: number
+   private readonly maxIncomingMessageSize: number
++  private readonly sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
+ 
+   constructor (components: NetworkComponents, init: NetworkInit = {}) {
+     super()
+@@ -146,6 +148,7 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
+     this.protocols = init.protocols ?? [BITSWAP_120]
+     this.registrarIds = []
+     this.running = false
++    this.sendFrame = init.sendFrame
+ 
+     // bind event listeners
+     this._onStream = this._onStream.bind(this)
+@@ -394,7 +397,15 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
+ 
+       try {
+         for (const buf of splitMessage(message, this.maxOutgoingMessageSize)) {
+-          if (!stream.send(lp.encode.single(buf))) {
++          const send = (): boolean => {
++            options.signal?.throwIfAborted()
++            if (!this.running) throw new Error('network stopped before send')
++            return stream.send(lp.encode.single(buf))
++          }
++          const writable = message.blocks.size > 0 && this.sendFrame != null
++            ? await this.sendFrame(buf.byteLength, send, options)
++            : send()
++          if (!writable) {
+             await stream.onDrain(options)
+           }
+         }

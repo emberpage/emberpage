@@ -1,5 +1,5 @@
 import { Effect, Predicate, Schema } from 'effect';
-import { BrowserIpfs } from './transport/ipfs.ts';
+import { BrowserIpfs, IpfsUploadPacer } from './transport/ipfs.ts';
 import { IpfsReadBudget, IpfsReservations } from './storage/ipfs.ts';
 import { startInspection } from './platform/offscreen.ts';
 import { decodeArticle, MAX_ARTICLE_BYTES } from './domain/article.ts';
@@ -30,7 +30,8 @@ const io = <A>(operation: () => PromiseLike<A>) =>
 
 // Construction is inert. The transport starts only for an explicit command or retained contribution consent.
 const readBudget = new IpfsReadBudget();
-const mesh = new BrowserIpfs({reservations: new IpfsReservations(), readBudget: (bytes, signal) => readBudget.take(bytes, signal)});
+const uploads = new IpfsUploadPacer();
+const mesh = new BrowserIpfs({upload: (bytes, send, signal) => Effect.runPromise(uploads.sendEffect(bytes, send, signal), {signal}), reservations: new IpfsReservations(), readBudget: (bytes, signal) => readBudget.take(bytes, signal)});
 startInspection();
 
 const handle = Effect.fn('Offscreen.mesh')(function* (input: unknown) {
