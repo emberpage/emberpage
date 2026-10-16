@@ -31,7 +31,7 @@
       "id": "unified-articles",
       "title": "One article model and store",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/extension.ts:76",
       "acceptance": "Original and downloaded copies use the same article workflow/store without writer/reader role branches."
     },
@@ -39,7 +39,7 @@
       "id": "archive-upgrade",
       "title": "Lossless archive upgrade",
       "weight": 5,
-      "implemented": false,
+      "implemented": true,
       "source": "src/storage/indexeddb.ts:160",
       "acceptance": "Existing private, downloaded, pending and contributed copies survive upgrade, interruption and duplicate collisions without privacy changes."
     },

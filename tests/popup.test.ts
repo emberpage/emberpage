@@ -83,7 +83,7 @@ void test('Popup saves and finds only the current page; full archive requires Ma
   assert.equal(document.activeElement, summary);
   assert.deepEqual(permissionRequests, [], 'Pausing contribution requires no host permissions');
 
-  const record = { contentHash: 'fixture', url: 'https://example.org/article', title: 'Saved fixture', capturedAt: 1, source: 'writer', shared: false, pendingShare: false };
+  const record = { id: 'fixture', contentHash: 'fixture', url: 'https://example.org/article', title: 'Saved fixture', capturedAt: 1, source: 'writer', shared: false, pendingShare: false };
   records = [record];
   options.open = true;
   control('#manage', 'button').click();
@@ -93,7 +93,7 @@ void test('Popup saves and finds only the current page; full archive requires Ma
   assert.equal(document.activeElement, summary, 'Removing the last copy keeps focus on a visible control');
   assert.equal(options.open, false);
 
-  records = [{contentHash: 'b'.repeat(64), url: '', title: 'Retained contribution · bbbbbbbb', capturedAt: 0, source: 'mesh', shared: true, pendingShare: false}];
+  records = [{id: 'b'.repeat(64), contentHash: 'b'.repeat(64), url: '', title: 'Retained contribution · bbbbbbbb', capturedAt: 0, source: 'mesh', shared: true, pendingShare: false}];
   options.open = true;
   control('#manage', 'button').click();
   await new Promise(setImmediate);

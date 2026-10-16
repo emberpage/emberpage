@@ -166,6 +166,7 @@ export async function filterCandidates(
       }
       accepted.set(decoded.contentHash, {
         ...decoded,
+        ...(Predicate.isString(supplied.id) ? {id: supplied.id} : {}),
         listedAt: supplied.listedAt,
         article: {
           ...decoded.article,

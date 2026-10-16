@@ -18,6 +18,7 @@ export interface Article {
   imageWarning?: string;
 }
 export interface ArticleCopy {
+  id?: string;
   article: Article;
   bytes: Uint8Array;
   size: number;
@@ -30,6 +31,7 @@ export interface ArticleCopy {
   meshRetained?: boolean;
 }
 export interface SavedCopySummary {
+  id: string;
   contentHash: string;
   blobHash: string;
   url: string;
@@ -58,6 +60,7 @@ export interface PinReceipt {
   cid: string;
 }
 export interface ShareReceipt extends Omit<PinReceipt, "cid" | "routes"> {
+  copyId?: string;
   contentHash: string;
   cid?: string;
   routes?: readonly string[];
@@ -86,6 +89,7 @@ export interface Inspection {
   textDensity: number;
 }
 export interface ShareResult {
+  copyId?: string;
   contentHash: string;
   shared: boolean;
   localSaved?: boolean;
@@ -96,6 +100,7 @@ export interface ShareResult {
   pinned?: boolean;
 }
 export interface PopularEntry {
+  copyId?: string;
   contentHash: string;
   urlHash: string;
   url: string;

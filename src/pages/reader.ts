@@ -6,7 +6,7 @@ import { send, status, hostname, busy, element, control, sendEffect } from './ui
 import { sanitizeArticle } from '../extraction/sanitize.ts';
 import { normalizeUrl } from '../domain/url.ts';
 const params = new URLSearchParams(location.search);
-const id = params.get('id');
+let id = params.get('id');
 function showRating(rating: Rating) {
   element('#rating-summary').textContent =
     `${rating.upvotes} helpful • ${rating.downvotes} incomplete.`;
@@ -45,18 +45,24 @@ let preserved = false;
 let sharedCopy = false;
 let contributionVersion = 0;
 let removed = false;
+let loaded = false;
+const pendingRemovals = new Set<string>();
+function markRemoved() {
+  removed = true;
+  preserved = true;
+  preserveButton.disabled = true;
+  preserveButton.textContent = 'Copy removed';
+  element('#ipfs-status').textContent = 'This saved copy was removed. The open article remains readable. Reopen it from saved articles before sharing.';
+  element('#ipfs-status').classList.remove('error');
+}
 chrome.runtime.onMessage.addListener((input: unknown, sender: chrome.runtime.MessageSender) => {
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL('')) || !Schema.is(ContributionChange)(input) || (input.articleId !== undefined && input.articleId !== id) || removed) return;
-  contributionVersion++;
-  if (input.state === 'removed') {
-    removed = true;
-    preserved = true;
-    preserveButton.disabled = true;
-    preserveButton.textContent = 'Copy removed';
-    element('#ipfs-status').textContent = 'This saved copy was removed. The open article remains readable. Reopen it from saved articles before sharing.';
-    element('#ipfs-status').classList.remove('error');
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL('')) || !Schema.is(ContributionChange)(input) || removed) return;
+  if (input.articleId !== undefined && input.articleId !== id) {
+    if (!loaded && input.state === 'removed' && pendingRemovals.size < 200) pendingRemovals.add(input.articleId);
     return;
   }
+  contributionVersion++;
+  if (input.state === 'removed') {markRemoved(); return;}
   preserved = false;
   preserveButton.disabled = false;
   preserveButton.textContent = sharedCopy ? 'Keep available' : 'Share on IPFS';
@@ -136,7 +142,11 @@ copyIpfs.addEventListener('click', () => {
   });
 });
 const load = Effect.fn('Reader.load')(function* () {
-    const { article, rating, shared } = yield* sendEffect('READ', { id });
+    const { article, rating, shared, copyId } = yield* sendEffect('READ', { id });
+    id = copyId ?? id;
+    loaded = true;
+    if (id && pendingRemovals.has(id)) markRemoved();
+    pendingRemovals.clear();
     document.title = `${article.title} · Ember Page`;
     element('#title').textContent = article.title;
     element('#meta').textContent = [

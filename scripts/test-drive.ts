@@ -16,7 +16,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { createAggregatorServer } from '../aggregator/server.ts';
 import { AggregatorStore } from '../aggregator/store.ts';
-import { hashUrl } from '../src/domain/article.ts';
+import { encodeArticle, hashUrl } from '../src/domain/article.ts';
 import { PUBLIC_BOOTSTRAP_ROUTES } from '../src/domain/routes.ts';
 
 const prose =
@@ -125,6 +125,19 @@ async function draft({
 }
 async function seededSave(options: DraftOptions = {}) {
   return successful('SAVE', { id: await draft(options), share: false });
+}
+async function markPendingFixture(id: string) {
+  record('Protect one synthetic pending record in the disposable primary archive; no pin or listing');
+  await popup.evaluate(id => new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('emberpage-articles-v1');
+    open.onerror = () => reject(open.error ?? new Error('Fixture archive failed'));
+    open.onsuccess = () => {
+      const db = open.result, tx = db.transaction('records', 'readwrite'), store = tx.objectStore('records'), read = store.get(id);
+      read.onsuccess = () => {const row: unknown = read.result; if (!row || typeof row !== 'object') {tx.abort(); return;} store.put({...row, pendingShare: true});};
+      tx.oncomplete = () => {db.close(); resolve();};
+      tx.onerror = tx.onabort = () => {db.close(); reject(tx.error ?? new Error('Fixture pending flag failed'));};
+    };
+  }), id);
 }
 async function reviewDraft(options: DraftOptions) {
   const id = await draft(options);
@@ -544,31 +557,37 @@ const scenarios = [
     }
   },
   {
-    name: 'Contributor count and byte limits evict whole old copies',
+    name: 'Unified archive count and byte limits evict old unprotected copies',
     async run() {
-      for (let index = 0; index < 102; index++)
+      const pending = await seededSave({title: 'Protected pending count fixture'});
+      await markPendingFixture(pending.copyId ?? pending.contentHash);
+      for (let index = 0; index < 201; index++)
         await seededSave({ title: `Original count fixture ${index}` });
       const records = await successful('LIBRARY');
-      assert.equal(records.length, 100);
+      assert.equal(records.length, 200);
+      assert.equal(records.some(record => record.id === pending.copyId && record.pendingShare), true);
       assert.equal(
         records.some((record) => record.title === 'Original count fixture 0'),
         false
       );
       await successful('CLEAR');
-      for (let index = 0; index < 9; index++)
-        await seededSave({
+      for (let index = 0; index < 18; index++) {
+        const copy = await seededSave({
           title: `Original byte fixture ${index}`,
           html: `<p>${'Original bounded test prose. '.repeat(70_000)}</p>`
         });
+        if (index === 0) await markPendingFixture(copy.copyId ?? copy.contentHash);
+      }
       const large = await successful('LIBRARY');
-      assert.ok(large.length < 9 && large.length > 0);
+      assert.ok(large.length < 18 && large.length > 1);
+      assert.equal(large.some(record => record.title === 'Original byte fixture 0' && record.pendingShare), true);
       assert.equal(
-        large.some((record) => record.title === 'Original byte fixture 0'),
+        large.some((record) => record.title === 'Original byte fixture 1'),
         false
       );
       return [
-        '100-record quota enforced',
-        '16MiB quota evicts oldest whole records'
+        'Combined200-record quota enforced while pending file survives',
+        'Combined32MiB quota evicts oldest unprotected whole files'
       ];
     }
   },
@@ -606,7 +625,7 @@ const scenarios = [
       await popup.evaluate(
         (hash) =>
           new Promise<void>((resolve, reject) => {
-            const request = indexedDB.open('emberpage-writer-v1', 1);
+            const request = indexedDB.open('emberpage-articles-v1', 1);
             request.onerror = () => reject(request.error || new Error('Fixture database could not open.'));
             request.onsuccess = () => {
               const db = request.result,
@@ -625,7 +644,7 @@ const scenarios = [
               transaction.onabort = () => reject(transaction.error || new Error('Fixture transaction aborted.'));
             };
           }),
-        saved.contentHash
+        saved.copyId ?? saved.contentHash
       );
       await browser().setOffline(true);
       const reading = await readSaved();
@@ -678,7 +697,7 @@ const scenarios = [
       const otherReader = await browser().newPage();
       await otherReader.goto(`${base}/reader.html?id=${other.contentHash}`);
       await otherReader.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.disabled === false);
-      await successful('DELETE', {id: saved.contentHash, source: 'writer'});
+      await successful('DELETE', {id: saved.copyId ?? saved.contentHash, source: 'article'});
       await reading.getByText('Copy removed', {exact: true}).waitFor();
       assert.equal(await reading.locator('#preserve-ipfs').isDisabled(), true);
       assert.equal(await otherReader.locator('#preserve-ipfs').isDisabled(), false, 'Targeted removal leaves unrelated reader untouched');
@@ -698,26 +717,19 @@ const scenarios = [
       await seededSave({ title: 'Original removal fixture' });
       const downloaded = await seededSave({ title: 'Original clear fixture' });
       const before = await popup.evaluate(async id => {
-        const [writer, reader] = await Promise.all(['emberpage-writer-v1', 'emberpage-reader-v1'].map(name => new Promise<IDBDatabase>((resolve, reject) => {
-          const request = indexedDB.open(name, 1);
-          request.onupgradeneeded = () => request.result.createObjectStore('records', {keyPath: 'contentHash'});
+        const archive = await new Promise<IDBDatabase>((resolve, reject) => {
+          const request = indexedDB.open('emberpage-articles-v1', 1);
           request.onsuccess = () => resolve(request.result);
-          request.onerror = () => reject(request.error ?? new Error('Fixture database failed'));
-        })));
-        if (!writer || !reader) throw new Error('Fixture vault handles missing');
+          request.onerror = () => reject(request.error ?? new Error('Fixture archive failed'));
+        });
         const copy = await new Promise<Record<string, unknown>>((resolve, reject) => {
-          const tx = writer.transaction('records', 'readwrite'), request = tx.objectStore('records').get(id);
+          const tx = archive.transaction('records', 'readwrite'), store = tx.objectStore('records'), request = store.get(id);
           let value: Record<string, unknown>;
-          request.onsuccess = () => {value = request.result as Record<string, unknown>; tx.objectStore('records').delete(id);};
+          request.onsuccess = () => {value = request.result as Record<string, unknown>; store.put({...value, shared: true, pendingShare: true, meshRetained: true});};
           tx.oncomplete = () => resolve(value);
-          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture vault write failed'));
+          tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture archive write failed'));
         });
-        await new Promise<void>((resolve, reject) => {
-          const tx = reader.transaction('records', 'readwrite');
-          tx.objectStore('records').put({...copy, shared: true, pendingShare: true, meshRetained: true});
-          tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Fixture reader write failed'));
-        });
-        writer.close(); reader.close();
+        archive.close();
         for (const [name, store, keyPath, value, key] of [
           ['emberpage-mesh-blocks-v1', 'emberpage-mesh-blocks-v1', undefined, new Uint8Array([9]), 'damaged-block-key'],
           ['emberpage-mesh-node-v1', 'emberpage-mesh-node-v1', undefined, new Uint8Array([9]), '/damaged-pin'],
@@ -738,9 +750,9 @@ const scenarios = [
         const identity = await chrome.storage.local.get('emberpageSigningKey');
         if (!identity.emberpageSigningKey) await chrome.storage.local.set({emberpageSigningKey: '1'.repeat(64)});
         return {identity: identity.emberpageSigningKey || '1'.repeat(64), downloadedBytes: Array.from(copy.bytes as Uint8Array)};
-      }, downloaded.contentHash);
+      }, downloaded.copyId ?? downloaded.contentHash);
       const libraryBefore = await successful('LIBRARY');
-      const bodiesBefore = await Promise.all(libraryBefore.map(record => successful('READ', {id: record.contentHash})));
+      const bodiesBefore = await Promise.all(libraryBefore.map(record => successful('READ', {id: record.id})));
       await activate(popup, '#reset-contributions > summary');
       assert.match(await popup.locator('#reset-contributions').textContent() || '', /saved articles and identity stay/);
       await activate(popup, '#cancel-reset');
@@ -770,14 +782,14 @@ const scenarios = [
       const libraryAfter = await successful('LIBRARY');
       assert.deepEqual(libraryAfter.map(({pendingShare: _pending, ...record}) => record), libraryBefore.map(({pendingShare: _pending, ...record}) => record));
       assert.ok(libraryAfter.every(record => !record.pendingShare));
-      const bodiesAfter = await Promise.all(libraryAfter.map(record => successful('READ', {id: record.contentHash})));
+      const bodiesAfter = await Promise.all(libraryAfter.map(record => successful('READ', {id: record.id})));
       assert.deepEqual(bodiesAfter, bodiesBefore, 'Reset preserves both readable article bodies and historical shared status');
       const preserved = await popup.evaluate(async id => {
         const [readerValue, budgetValue, receipt] = await Promise.all([
-          ['emberpage-reader-v1', id] as const, ['emberpage-mesh-read-budget-v1', 'reads'] as const, ['emberpage-ipfs-shares-v2', id] as const
+          ['emberpage-articles-v1', id] as const, ['emberpage-mesh-read-budget-v1', 'reads'] as const, ['emberpage-ipfs-shares-v2', undefined] as const
         ].map(async ([name, key]) => {
           const db = await new Promise<IDBDatabase>((resolve, reject) => {const request = indexedDB.open(name); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture read failed'));});
-          try {return await new Promise<unknown>((resolve, reject) => {const tx = db.transaction('records'), request = tx.objectStore('records').get(key); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture record read failed'));});}
+          try {return await new Promise<unknown>((resolve, reject) => {const tx = db.transaction('records'), request = key === undefined ? tx.objectStore('records').getAll() : tx.objectStore('records').get(key); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Fixture record read failed'));});}
           finally {db.close();}
         }));
         const reader = readerValue as {bytes: Uint8Array; meshRetained: boolean};
@@ -785,9 +797,9 @@ const scenarios = [
         const identity = await chrome.storage.local.get('emberpageSigningKey');
         const names = (await indexedDB.databases()).map(db => db.name);
         return {identity: identity.emberpageSigningKey, bytes: Array.from(reader.bytes), meshRetained: reader.meshRetained,
-          usedBytes: budget.usedBytes, noReceipt: receipt === undefined,
+          usedBytes: budget.usedBytes, noReceipt: Array.isArray(receipt) && receipt.length === 0,
           noMeshStores: !names.includes('emberpage-mesh-blocks-v1') && !names.includes('emberpage-mesh-node-v1')};
-      }, downloaded.contentHash);
+      }, downloaded.copyId ?? downloaded.contentHash);
       assert.ok(preserved.identity === before.identity, 'Reset preserves the Nostr identity');
       assert.deepEqual(preserved.bytes, before.downloadedBytes);
       assert.equal(preserved.meshRetained, false);
@@ -978,6 +990,7 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
     ))};
     manifest.host_permissions = [origin + '/*'];
     await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest));
+    await writeFile(join(extension, 'migration-fixture.html'), '<!doctype html><title>Disposable legacy archive fixture</title>');
     context = await chromium.launchPersistentContext(
       join(directory, 'profile'),
       {
@@ -1001,8 +1014,65 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
       browser().serviceWorkers()[0] ||
       (await browser().waitForEvent('serviceworker'));
     base = worker.url().split('/').slice(0, 3).join('/');
+    const legacy = await browser().newPage();
+    await legacy.goto(`${base}/migration-fixture.html`);
+    const earlier = await encodeArticle({url: 'https://example.org/migration', title: 'Legacy exact snapshots', byline: 'Synthetic fixture', content, capturedAt: Date.now() - 10_000});
+    const later = await encodeArticle({...earlier.article, capturedAt: earlier.article.capturedAt + 1000});
+    const raw = [earlier, later].map((copy, index) => ({bytes: Array.from(copy.bytes), size: copy.size, blobHash: copy.blobHash, contentHash: copy.contentHash,
+      urlHash: copy.urlHash, url: copy.article.url, title: copy.article.title, capturedAt: copy.article.capturedAt, listedAt: copy.article.capturedAt,
+      shared: index === 1, pendingShare: index === 0, meshRetained: false, storedAt: copy.article.capturedAt, lastAccessedAt: copy.article.capturedAt}));
+    await legacy.evaluate(async rows => {
+      for (const [index, name] of ['emberpage-writer-v1', 'emberpage-reader-v1'].entries()) {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {const open = indexedDB.open(name, 1); open.onupgradeneeded = () => open.result.createObjectStore('records', {keyPath: 'contentHash'}); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error ?? new Error('Legacy fixture could not open'));});
+        const row = rows[index];
+        if (!row) throw new Error('Legacy fixture missing');
+        await new Promise<void>((resolve, reject) => {const tx = db.transaction('records', 'readwrite'); tx.objectStore('records').put({...row, bytes: new Uint8Array(row.bytes)}); tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('Legacy fixture write failed'));});
+        db.close();
+      }
+    }, raw);
+    await legacy.close();
     popup = await browser().newPage();
     await popup.goto(`${base}/popup.html`);
+    await popup.locator('#app').waitFor({state: 'visible'});
+    const upgraded = await successful('LIBRARY');
+    assert.equal(upgraded.length, 2);
+    assert.deepEqual(new Set(upgraded.map(row => row.id)), new Set([earlier.blobHash, later.blobHash]));
+    assert.equal(upgraded.find(row => row.id === earlier.blobHash)?.shared, false);
+    assert.equal(upgraded.find(row => row.id ===later.blobHash)?.pendingShare, false);
+    assert.equal((await successful('READ', {id: earlier.blobHash})).article.capturedAt, earlier.article.capturedAt);
+    assert.equal((await successful('READ', {id: later.blobHash})).article.capturedAt, later.article.capturedAt);
+    await activate(popup, '#manage');
+    for (const [index, expected] of upgraded.entries()) {
+      const opened = browser().waitForEvent('page');
+      await popup.locator('#library-list .item-main').nth(index).focus();
+      await popup.keyboard.press('Enter');
+      const exactReader = await opened;
+      await exactReader.waitForLoadState();
+      await exactReader.waitForFunction(() => (document.querySelector('#article')?.textContent?.length ?? 0) > 0);
+      assert.equal(new URL(exactReader.url()).searchParams.get('id'), expected.id, 'Manage opens the selected exact file rather than a content-group alias');
+      await exactReader.close();
+    }
+    const oldLink = await browser().newPage();
+    await oldLink.goto(`${base}/reader.html?id=${earlier.contentHash}`);
+    await oldLink.waitForFunction(() => document.querySelector<HTMLButtonElement>('#preserve-ipfs')?.disabled === false);
+    await successful('DELETE', {id: earlier.blobHash, source: 'article'});
+    await oldLink.getByText('Copy removed', {exact: true}).waitFor();
+    assert.equal((await successful('LIBRARY'))[0]?.id, later.blobHash);
+    const retired = await popup.evaluate(async () => {
+      const counts: number[] = [];
+      for (const name of ['emberpage-writer-v1', 'emberpage-reader-v1']) {
+        const db = await new Promise<IDBDatabase>((resolve, reject) => {const request = indexedDB.open(name); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Legacy fixture read failed'));});
+        counts.push(await new Promise<number>((resolve, reject) => {const request = db.transaction('records').objectStore('records').count(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error ?? new Error('Legacy fixture read failed'));}));
+        db.close();
+      }
+      return counts;
+    });
+    assert.deepEqual(retired, [0, 0]);
+    await oldLink.close();
+    await successful('CLEAR');
+    await popup.reload();
+    assert.deepEqual(publicRequests, [], 'Upgrade and exact-file selection never publish or query public services');
+    console.log('PASS: packaged legacy migration keeps both exact files, private/public flags, old-link selected deletion and retires legacy article bytes without publication.');
     await mkdir('artifacts/test-drives', { recursive: true });
     if (recheck.length) {
       await popup.locator('#app').waitFor({ state: 'visible' });

@@ -27,7 +27,7 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
         ? { ok: true, data: { shared: listingAccepted, ...(listingAccepted ? {} : { shareError: 'No relay accepted the listing.' }), pinned: true, cid: 'bafkreic7i2p4bhkouoidnqnh3ak6lagk3qhcef65qzdgbz735zexp4hu4m', contentHash: 'snapshot' } }
         : { ok: false, error: 'IPFS peers could not be reached.' });
       return Promise.resolve({ ok: true, data: message.action === 'READ'
-        ? { article: { title: 'An archived page', byline: '', url: 'https://example.org/page', capturedAt: Date.now(), content: '<p>A readable copy.</p>' }, shared: true, rating: { upvotes: 0, downvotes: 0, score: 0 } }
+        ? { copyId: 'snapshot-local', article: { title: 'An archived page', byline: '', url: 'https://example.org/page', capturedAt: Date.now(), content: '<p>A readable copy.</p>' }, shared: true, rating: { upvotes: 0, downvotes: 0, score: 0 } }
         : { upvotes: 1, downvotes: 0, score: 1 } });
     } }
   } });
@@ -48,7 +48,7 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   assert.deepEqual(calls.map(call => call.action), ['READ']);
   helpful?.click();
   await new Promise(setImmediate);
-  assert.deepEqual(calls.at(-1), { target: 'background', action: 'RATE', id: 'snapshot', value: 1 });
+  assert.deepEqual(calls.at(-1), { target: 'background', action: 'RATE', id: 'snapshot-local', value: 1 });
   assert.match(dom.window.document.querySelector('#rating-summary')?.textContent || '', /1 helpful/);
   const refresh = dom.window.document.querySelector<HTMLButtonElement>('#refresh-ratings');
   refresh?.click();
@@ -123,7 +123,7 @@ void test('Reader keeps votes and browser sharing explicit with recoverable netw
   assert.equal(preserve?.textContent, 'Keep available');
   assert.match(dom.window.document.querySelector('#ipfs-status')?.textContent || '', /could not be confirmed/);
   assert.equal(dom.window.document.querySelector('#copy-label')?.textContent, 'Shared copy', 'Historical publication stays visible');
-  notify({...stopped, state: 'removed', articleId: 'snapshot'}, sender);
+  notify({...stopped, state: 'removed', articleId: 'snapshot-local'}, sender);
   assert.equal(preserve?.disabled, true);
   assert.equal(preserve?.textContent, 'Copy removed');
   assert.match(dom.window.document.querySelector('#ipfs-status')?.textContent || '', /open article remains readable/);

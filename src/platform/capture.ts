@@ -188,7 +188,7 @@ export function createCaptureModule({ saveArticle, openPage }: CaptureActions) {
           const saved = yield* saveArticle(articleForMode(article, false), {
             share: false,
           });
-          yield* openPage("reader", saved.contentHash);
+          yield* openPage("reader", saved.copyId ?? saved.contentHash);
           return true;
         }
         const id = crypto.randomUUID();

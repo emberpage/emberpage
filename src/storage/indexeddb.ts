@@ -1,10 +1,11 @@
 import { BoundaryError } from '../domain/errors.ts';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import { isSnapshotRoutes } from '../domain/routes.ts';
 import { isSnapshotCid } from '../domain/cid.ts';
 type ArticleCopy = import('../domain/types.ts').ArticleCopy;
 type SavedCopySummary = import('../domain/types.ts').SavedCopySummary;
 type StoredArticle = Omit<ArticleCopy, 'article'> & {
+  id: string;
   url: string;
   title: string;
   capturedAt: number;
@@ -19,8 +20,8 @@ type StoredArticle = Omit<ArticleCopy, 'article'> & {
 type ShareReceipt = import('../domain/types.ts').ShareReceipt;
 import { decodeArticle } from '../domain/article.ts';
 import { normalizeUrl } from '../domain/url.ts';
-const MAX_RECORDS = 100,
-  MAX_VAULT_BYTES: number = 16 * 1024 * 1024;
+const MAX_RECORDS = 200,
+  MAX_VAULT_BYTES: number = 32 * 1024 * 1024;
 const encoder: TextEncoder = new TextEncoder(),
   HASH: RegExp = /^[a-f0-9]{64}$/;
 export function recordBytes(record: unknown) {
@@ -37,18 +38,22 @@ export class IndexedRecords<T> {
   indexedDB: IDBFactory;
   keyPath: keyof T & string;
   dbPromise: Promise<IDBDatabase> | null;
+  readonly initialize: ((db: IDBDatabase) => void) | undefined;
   constructor({
     name,
     indexedDB = globalThis.indexedDB,
-    keyPath = 'id' as keyof T & string
+    keyPath = 'id' as keyof T & string,
+    initialize
   }: {
     name: string;
     indexedDB?: IDBFactory | undefined;
     keyPath?: (keyof T & string) | undefined;
+    initialize?: (db: IDBDatabase) => void;
   }) {
     this.name = name;
     this.indexedDB = indexedDB;
     this.keyPath = keyPath;
+    this.initialize = initialize;
     this.dbPromise = null;
   }
   open() {
@@ -64,10 +69,10 @@ export class IndexedRecords<T> {
                 this.name,
                 1
               );
-              request.onupgradeneeded = () =>
-                request.result.createObjectStore('records', {
-                  keyPath: this.keyPath
-                });
+              request.onupgradeneeded = () => {
+                request.result.createObjectStore('records', {keyPath: this.keyPath});
+                this.initialize?.(request.result);
+              };
               request.onsuccess = () => resolve(request.result);
               request.onerror = request.onblocked = () => {
                 this.dbPromise = null;
@@ -143,6 +148,16 @@ export class IndexedRecords<T> {
     return this.update(() => []);
   }
 }
+const LegacyArticle = Schema.Struct({
+  bytes: Schema.Uint8Array, contentHash: Schema.String, blobHash: Schema.String, urlHash: Schema.String,
+  size: Schema.Number, url: Schema.String, title: Schema.String, capturedAt: Schema.Number, listedAt: Schema.Number,
+  shared: Schema.Boolean, pendingShare: Schema.Boolean, storedAt: Schema.Number, lastAccessedAt: Schema.Number,
+  expandedSize: Schema.optionalKey(Schema.Int.check(Schema.isBetween({minimum: 0, maximum: MAX_VAULT_BYTES}))),
+  meshRetained: Schema.optionalKey(Schema.Boolean),
+});
+function archiveBytes({id: _id, ...record}: StoredArticle) {
+  return recordBytes(record);
+}
 function lru(a: StoredArticle, b: StoredArticle) {
   return (
     b.lastAccessedAt - a.lastAccessedAt ||
@@ -156,8 +171,9 @@ export class LocalVault {
   maxRecords: number;
   maxBytes: number;
   readonly #retainedFiles: () => Promise<readonly string[]>;
+  #ready: Promise<void> | undefined;
   constructor({
-    name = 'emberpage-writer-v1',
+    name = 'emberpage-articles-v1',
     indexedDB = globalThis.indexedDB,
     now = () => Date.now(),
     maxRecords = MAX_RECORDS,
@@ -181,14 +197,115 @@ export class LocalVault {
     this.store = new IndexedRecords({
       name,
       indexedDB,
-      keyPath: 'contentHash'
+      keyPath: 'id',
+      initialize: db => {db.createObjectStore('migration');}
     });
     this.now = now;
     this.maxRecords = maxRecords;
     this.maxBytes = maxBytes;
     this.#retainedFiles = retainedFiles;
   }
+  async #prepare() {
+    if (this.store.name !== 'emberpage-articles-v1') return;
+    await (this.#ready ??= this.#migrate().catch(error => {this.#ready = undefined; throw error;}));
+  }
+  async #migrate() {
+    const db = await this.store.open();
+    const completed = await new Promise<unknown>((resolve, reject) => {
+      const tx = db.transaction('migration', 'readonly'), request = tx.objectStore('migration').get('legacy-v1');
+      let done: unknown;
+      request.onsuccess = () => {done = request.result as unknown;};
+      tx.oncomplete = () => resolve(done);
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error('Archive migration could not be read.'));
+    });
+    if (completed === 'complete') return;
+    if (completed !== undefined && completed !== 'copied') throw new Error('Unknown archive migration state.');
+    const names = new Set((await this.store.indexedDB.databases()).map(database => database.name));
+    const incoming: StoredArticle[] = [];
+    for (const name of ['emberpage-writer-v1', 'emberpage-reader-v1']) {
+      if (!names.has(name) || completed === 'copied') continue;
+      const rows = await new Promise<unknown[]>((resolve, reject) => {
+        const open = this.store.indexedDB.open(name);
+        open.onupgradeneeded = () => open.transaction?.abort();
+        open.onerror = () => reject(open.error || new Error('The old archive could not be opened.'));
+        open.onsuccess = () => {
+          const source = open.result;
+          try {
+            const tx = source.transaction('records', 'readonly'), get = tx.objectStore('records').getAll();
+            let rows: unknown[] = [];
+            get.onsuccess = () => {rows = get.result as unknown[];};
+            tx.oncomplete = () => {source.close(); resolve(rows);};
+            tx.onerror = tx.onabort = () => {source.close(); reject(tx.error || new Error('The old archive could not be read.'));};
+          } catch (error) {source.close(); reject(BoundaryError.from(error));}
+        };
+      });
+      for (const row of rows) {
+        if (!Schema.is(LegacyArticle)(row)) throw new Error('An old archive record has invalid metadata. The old archive was kept.');
+        incoming.push({...row, id: `legacy:${name}:${row.contentHash}`});
+      }
+    }
+    if (incoming.length > MAX_RECORDS || incoming.reduce((size, row) => size + archiveBytes(row), 0) > MAX_VAULT_BYTES ||
+        incoming.reduce((size, row) => size + (row.expandedSize ?? row.bytes.length), 0) > MAX_VAULT_BYTES)
+      throw new Error('The old archive exceeds the combined storage limit. Its files were kept.');
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['records', 'migration'], 'readwrite', {durability: 'strict'}), records = tx.objectStore('records'), marker = tx.objectStore('migration');
+      let failure: unknown;
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(failure instanceof Error ? failure : tx.error || new Error('Archive migration failed. The old archive was kept.'));
+      const check = marker.get('legacy-v1');
+      check.onsuccess = () => {
+        if (check.result === 'copied' || check.result === 'complete') return;
+        const read = records.getAll();
+        read.onsuccess = () => {
+          try {
+            const merged = new Map<string, StoredArticle>((read.result as StoredArticle[]).map(row => [row.id, row]));
+            for (const row of incoming) {
+              const id = HASH.test(row.blobHash) ? row.blobHash : row.id;
+              const previous = merged.get(id);
+              if (!previous) {merged.set(id, {...row, id}); continue;}
+              const same = previous.contentHash === row.contentHash && previous.urlHash === row.urlHash && previous.size === row.size &&
+                previous.url === row.url && previous.title === row.title && previous.capturedAt === row.capturedAt &&
+                previous.bytes.length === row.bytes.length && previous.bytes.every((byte, index) => byte === row.bytes[index]);
+              if (!same) {merged.set(row.id, row); continue;}
+              const publicTimes = [previous, row].filter(copy => copy.shared).map(copy => copy.listedAt);
+              merged.set(previous.id, {...previous, shared: previous.shared || row.shared, pendingShare: previous.pendingShare || row.pendingShare,
+                meshRetained: previous.meshRetained || row.meshRetained, storedAt: Math.min(previous.storedAt, row.storedAt),
+                lastAccessedAt: Math.max(previous.lastAccessedAt, row.lastAccessedAt),
+                listedAt: publicTimes.length ? Math.min(...publicTimes) : previous.listedAt});
+            }
+            for (const row of merged.values()) records.put(row);
+            marker.put('copied', 'legacy-v1');
+          } catch (error) {failure = error; tx.abort();}
+        };
+      };
+    });
+    for (const name of ['emberpage-writer-v1', 'emberpage-reader-v1']) {
+      if (!names.has(name)) continue;
+      await new Promise<void>((resolve, reject) => {
+        const open = this.store.indexedDB.open(name);
+        open.onupgradeneeded = () => open.transaction?.abort();
+        open.onerror = () => reject(open.error || new Error('The old archive could not be retired. Retry opening Ember Page.'));
+        open.onsuccess = () => {
+          const source = open.result;
+          try {
+            const tx = source.transaction('records', 'readwrite', {durability: 'strict'});
+            let failure: unknown;
+            tx.oncomplete = () => {source.close(); resolve();};
+            tx.onerror = tx.onabort = () => {source.close(); reject(failure instanceof Error ? failure : tx.error || new Error('The old archive could not be retired. Retry opening Ember Page.'));};
+            try {tx.objectStore('records').clear();} catch (error) {failure = error; tx.abort();}
+          } catch (error) {source.close(); reject(BoundaryError.from(error));}
+        };
+      });
+    }
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction('migration', 'readwrite', {durability: 'strict'});
+      tx.objectStore('migration').put('complete', 'legacy-v1');
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Archive retirement did not finish. Retry opening Ember Page.'));
+    });
+  }
   async #update(change: (records: StoredArticle[]) => StoredArticle[]) {
+    await this.#prepare();
     const retained = new Set(await this.#retainedFiles());
     return this.store.update(records => change(records.map(record =>
       retained.has(record.blobHash) ? {...record, meshRetained: true} : record)));
@@ -201,7 +318,7 @@ export class LocalVault {
       kept: StoredArticle[] = [];
     let bytes = 0, expanded = 0;
     for (const record of ordered) {
-      const size: number = recordBytes(record);
+      const size: number = archiveBytes(record);
       if (kept.length >= this.maxRecords || bytes + size > this.maxBytes || expanded + (record.expandedSize ?? record.bytes.length) > MAX_VAULT_BYTES) {
         if (record.pendingShare || record.meshRetained)
           throw new Error(
@@ -234,13 +351,16 @@ export class LocalVault {
     let saved: StoredArticle | undefined;
     await this.#update((records: StoredArticle[]) => {
       const previous: StoredArticle | undefined = records.find(
-        (record: StoredArticle) => record.contentHash === copy.contentHash
+        (record: StoredArticle) => record.id === copy.blobHash
       );
+      if (previous && (previous.bytes.length !== copy.bytes.length || !previous.bytes.every((byte, index) => byte === copy.bytes[index])))
+        throw new Error('A different saved file claims this address. Remove its damaged copy before saving again.');
       if ((previous?.pendingShare || previous?.meshRetained) && previous.blobHash !== copy.blobHash)
         throw new Error(
           'Remove the contributed copy or finish the pending share before replacing this file.'
         );
       saved = {
+        id: copy.blobHash,
         expandedSize: encoder.encode(JSON.stringify(decoded.article)).byteLength,
         bytes: decoded.bytes,
         urlHash: decoded.urlHash,
@@ -260,11 +380,11 @@ export class LocalVault {
           ...records.map((record: StoredArticle) => record.lastAccessedAt + 1)
         )
       };
-      if (recordBytes(saved) > this.maxBytes)
+      if (archiveBytes(saved) > this.maxBytes)
         throw new Error('This article exceeds the local cache size limit.');
       const kept: StoredArticle[] = this.bounded([
         ...records.filter(
-          (record: StoredArticle) => record.contentHash !== copy.contentHash
+          (record: StoredArticle) => record.id !== copy.blobHash
         ),
         saved
       ]);
@@ -275,14 +395,15 @@ export class LocalVault {
     if (!saved) throw new Error('Local storage did not save this copy.');
     return { ...saved, article: decoded.article };
   }
-  async getRecord(contentHash: string) {
-    const found = await this.store.get(contentHash);
+  async getRecord(id: string) {
+    await this.#prepare();
+    const found = await this.store.get(id);
     if (!found) return null;
     const decoded = await decodeArticle(found.bytes, {expected: found, now: this.now()});
     const retained = await this.#update((records: StoredArticle[]) =>
       this.bounded(
         records.map((record: StoredArticle) => {
-          if (record.contentHash !== contentHash) return record;
+          if (record.id !== found.id) return record;
           if (record.blobHash !== found.blobHash)
             throw new Error('This saved copy changed. Open it again.');
           return {
@@ -295,7 +416,7 @@ export class LocalVault {
         })
       )
     );
-    const saved = retained.find(record => record.contentHash === contentHash);
+    const saved = retained.find(record => record.id === found.id);
     return saved ? {...saved, article: decoded.article} : null;
   }
   async #records(rawUrl?: string) {
@@ -306,14 +427,16 @@ export class LocalVault {
     return records.filter(record => url === undefined || record.url === url);
   }
   async listSummaries(rawUrl?: string): Promise<SavedCopySummary[]> {
-    return (await this.#records(rawUrl)).map(({contentHash, blobHash, url, title, capturedAt, shared, pendingShare, meshRetained}) =>
-      ({contentHash, blobHash, url, title, capturedAt, shared, pendingShare, ...(meshRetained ? {meshRetained} : {})}));
+    return (await this.#records(rawUrl)).map(({id, contentHash, blobHash, url, title, capturedAt, shared, pendingShare, meshRetained}) =>
+      ({id, contentHash, blobHash, url, title, capturedAt, shared, pendingShare, ...(meshRetained ? {meshRetained} : {})}));
   }
   async listRecords(rawUrl?: string) {
     const result: (StoredArticle & {article: ArticleCopy['article']})[] = [];
     for (const record of await this.#records(rawUrl)) {
-      const decoded = await decodeArticle(record.bytes, {expected: record, now: this.now()});
-      result.push({...record, article: decoded.article});
+      try {
+        const decoded = await decodeArticle(record.bytes, {expected: record, now: this.now()});
+        result.push({...record, article: decoded.article});
+      } catch { /* Damaged files stay in Manage; one rejected body cannot hide other readable copies. */ }
     }
     return result;
   }
@@ -327,7 +450,7 @@ export class LocalVault {
     let changed: StoredArticle | null = null;
     await this.#update((records: StoredArticle[]) => {
       const updated: StoredArticle[] = records.map((record: StoredArticle) => {
-        if (record.contentHash !== contentHash) return record;
+        if (record.id !== contentHash) return record;
         changed = {
           ...record,
           [field]: value === true,
@@ -358,16 +481,16 @@ export class LocalVault {
   setPending(hash: string, value: boolean) {
     return this.flag(hash, 'pendingShare', value);
   }
-  resetContributions() {
+  async resetContributions() {
+    await this.#prepare();
     // Recovery changes metadata only: do not decode bodies or apply LRU eviction.
     return this.store.update(records => records.map(record => ({...record, pendingShare: false, meshRetained: false})));
   }
-  deleteRecord(hash: string) {
-    return this.#update((records: StoredArticle[]) =>
-      records.filter((record: StoredArticle) => record.contentHash !== hash)
-    );
+  deleteRecord(id: string) {
+    return this.#update(records => records.filter(record => record.id !== id));
   }
-  clear() {
+  async clear() {
+    await this.#prepare();
     return this.store.clear();
   }
 }
@@ -407,11 +530,13 @@ export class ShareReceipts {
       (receipt.cid !== undefined && !isSnapshotCid(receipt.cid)) ||
       (receipt.routes !== undefined && !isSnapshotRoutes(receipt.routes)) ||
       (receipt.pinned === true && (receipt.cid === undefined || receipt.routes === undefined)) ||
+      (receipt.copyId !== undefined && (typeof receipt.copyId !== 'string' || receipt.copyId.length > 512)) ||
       (receipt.pinned !== undefined && typeof receipt.pinned !== 'boolean')
     )
       throw new Error('Invalid share receipt.');
     const saved: ShareReceipt = {
       contentHash: receipt.contentHash,
+      ...(receipt.copyId === undefined ? {} : {copyId: receipt.copyId}),
       blobHash: receipt.blobHash,
       size: receipt.size,
       ...(receipt.cid === undefined ? {} : { cid: receipt.cid }),

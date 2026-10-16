@@ -149,14 +149,13 @@ function fixture(
     retainedFiles: () => Promise.resolve([...retained.keys()]),
     maxRecords: options.maxWriterRecords
   });
-  const reader = new LocalVault(database());
+  const reader = writer;
   const receipts = new ShareReceipts(database());
   const catalog = new CatalogLedger(database());
   const archive = new ArticleArchive({
     network,
     contributions: {list: () => Promise.resolve([...retained.values()])},
-        writer,
-    reader,
+    copies: writer,
     receipts,
     catalog: {
       ingest: (listings) =>
@@ -186,7 +185,7 @@ await test('private cache never calls the network and remains readable beyond24h
     })
   ));
 
-await test('saved copies are newest first across both stores and remain scoped to the current URL', () =>
+await test('saved copies are newest first in one archive and remain scoped to the current URL', () =>
   Effect.runPromise(Effect.gen(function* () {
     const { archive, writer, reader } = fixture();
     const capturedAt = Date.now() - 86400000;
@@ -200,7 +199,7 @@ await test('saved copies are newest first across both stores and remain scoped t
     for (const record of records) {
       const copy = yield* encode({ ...article(record.title), capturedAt: record.capturedAt });
       yield* Effect.promise(() => record.store.saveRecord(copy));
-      expected.unshift({ title: record.title, contentHash: copy.contentHash, source: record.source });
+      expected.unshift({ title: record.title, contentHash: copy.contentHash, source: 'article' });
     }
     const foreign = yield* encode({ ...article('other page'), url: 'https://example.org/other', capturedAt: capturedAt + 4000 });
     yield* Effect.promise(() => reader.saveRecord(foreign));
@@ -213,7 +212,7 @@ await test('a damaged article stays manageable without being accepted for readin
   Effect.runPromise(Effect.gen(function* () {
     const {archive, writer, controls, calls} = fixture();
     const saved = yield* archive.saveEffect(article('damaged saved copy'));
-    const original = yield* Effect.promise(() => writer.getRecord(saved.contentHash));
+    const original = yield* Effect.promise(() => writer.getRecord(saved.copyId ?? saved.contentHash));
     assert.ok(original);
     yield* Effect.promise(() => writer.store.update(records => records.map(record => {
       if (record.contentHash !== saved.contentHash) return record;
@@ -284,7 +283,7 @@ await test('ineligible article stays private and never uploads or enters Popular
     })
   ));
 
-await test('discovery exposes only downloaded survivors and keeps reader and contributor copies distinct', () =>
+await test('discovery exposes only verified downloaded survivors alongside private files in one archive', () =>
   Effect.runPromise(
     Effect.gen(function* () {
       const { archive, controls, calls } = fixture();
@@ -319,11 +318,11 @@ await test('discovery exposes only downloaded survivors and keeps reader and con
       assert.equal(library.length, 2);
       assert.equal(
         library.find((entry) => entry.title === 'private')?.source,
-        'writer'
+        'article'
       );
       assert.equal(
         library.find((entry) => entry.title === 'complete')?.source,
-        'reader'
+        'article'
       );
     })
   ));
@@ -409,7 +408,7 @@ await test('local catalog failure after publication reports accepted sharing and
       assert.equal(result.shareError, undefined);
       assert.deepEqual(calls, ['pin', 'listing']);
       const record = yield* Effect.promise(() =>
-        writer.getRecord(result.contentHash)
+        writer.getRecord(result.copyId ?? result.contentHash)
       );
       assert.ok(record);
       assert.equal(record.shared, true);
@@ -551,7 +550,7 @@ await test('different verified files with one snapshot merge without boosting re
     assert.equal(controls.reads.length,2);
     assert.equal(result.entries.length,1);
     assert.equal(result.entries[0]?.listedAt,earlier.createdAt);
-    assert.equal((yield* Effect.promise(()=>reader.listRecords())).length,1);
+    assert.equal((yield* Effect.promise(()=>reader.listRecords())).length,2, 'Both exact files remain saved while reputation groups once');
   })));
 
 await test("reposting someone else's exact file claims cannot spend their publisher allowance", () =>
@@ -663,7 +662,7 @@ await test('contribution retries retain the pending file when the reader has ano
     }) });
     controls.failListing = true;
     const pending = yield* archive.saveEffect(article('pending exact file'), { share: true });
-    const retained = yield* Effect.promise(() => writer.getRecord(pending.contentHash));
+    const retained = yield* Effect.promise(() => writer.getRecord(pending.copyId ?? pending.contentHash));
     assert.ok(retained);
     const downloaded = yield* encode({ ...retained.article, capturedAt: retained.article.capturedAt + 1000 });
     assert.equal(downloaded.contentHash, retained.contentHash);
@@ -675,7 +674,7 @@ await test('contribution retries retain the pending file when the reader has ano
     assert.equal(result.cid, cidFor(retained));
     assert.deepEqual(pinned.map(copy => copy.blobHash), [retained.blobHash, retained.blobHash]);
     assert.equal(yield* Effect.promise(() => receipts.get(pending.contentHash)), null);
-    assert.equal((yield* Effect.promise(() => reader.getRecord(pending.contentHash)))?.blobHash, downloaded.blobHash);
+    assert.equal((yield* Effect.promise(() => reader.getRecord(downloaded.blobHash)))?.blobHash, downloaded.blobHash);
   })));
 
 await test('a relay replication warning retains accepted sharing and its verified CID', () =>
@@ -742,23 +741,21 @@ await test('pause and sharing cannot overlap, and pause failures release the arc
     assert.equal((yield* archive.contributeEffect(saved.contentHash)).shared, true);
   })));
 
-await test('keeping a reader snapshot promotes it to the contributor quota before pinning', () =>
-  Effect.runPromise(Effect.gen(function* () {
-    const { archive, writer, reader, calls } = fixture({ maxWriterRecords: 1 });
-    const own = yield* encode(article('protected writer'));
-    yield* Effect.promise(() => writer.saveRecord(own, { pendingShare: true }));
-    const downloaded = yield* encode(article('reader snapshot'));
-    yield* Effect.promise(() => reader.saveRecord({ ...downloaded, shared: true }));
-    yield* Effect.promise(() => assert.rejects(Effect.runPromise(archive.contributeEffect(downloaded.contentHash)), /archive is full/i));
-    assert.deepEqual(calls, [], 'Contributor capacity is checked before public side effects');
-    assert.ok(yield* Effect.promise(() => reader.getRecord(downloaded.contentHash)));
-    yield* Effect.promise(() => writer.setPending(own.contentHash, false));
-    const result = yield* archive.contributeEffect(downloaded.contentHash);
-    assert.equal(result.shared, true);
-    assert.ok(yield* Effect.promise(() => writer.getRecord(downloaded.contentHash)));
-    assert.equal(yield* Effect.promise(() => writer.getRecord(own.contentHash)), null);
-    assert.deepEqual(calls, ['pin', 'listing']);
-  })));
+await test('received copies use the same bounded archive and contribution protects the selected exact file without promotion', async () => {
+  const {archive, writer: copies, calls} = fixture({maxWriterRecords: 1});
+  const own = await encodeArticle(article('protected private copy'));
+  await copies.saveRecord(own, {pendingShare: true});
+  const downloaded = await encodeArticle(article('received snapshot'));
+  await assert.rejects(copies.saveRecord(downloaded, {shared: true}), /full/);
+  assert.deepEqual(calls, []);
+  await copies.setPending(own.blobHash, false);
+  const saved = await copies.saveRecord(downloaded, {shared: true});
+  assert.equal(await copies.getRecord(own.blobHash), null);
+  const result = await archive.contributeEffect(saved.id).pipe(Effect.runPromise);
+  assert.equal(result.shared, true);
+  assert.equal((await copies.getRecord(saved.id))?.meshRetained, true);
+  assert.equal((await copies.listSummaries()).length, 1);
+});
 
 await test('identical CID claims combine independent mirror routes without adding ranking entries', () =>
   Effect.runPromise(Effect.gen(function* () {
@@ -782,12 +779,12 @@ await test('explicit contributor removal releases its pin and preserves the save
     const copy = yield* archive.recordEffect(saved.contentHash);
     controls.failForget = true;
     yield* Effect.promise(() => assert.rejects(Effect.runPromise(archive.removeEffect(saved.contentHash, 'writer')), /Pin removal failed.*Options → Reset contributions/));
-    assert.equal((yield* Effect.promise(() => writer.getRecord(saved.contentHash)))?.pendingShare, true);
+    assert.equal((yield* Effect.promise(() => writer.getRecord(saved.copyId ?? saved.contentHash)))?.pendingShare, true);
     assert.ok(yield* Effect.promise(() => receipts.get(saved.contentHash)));
     controls.failForget = false;
     yield* archive.removeEffect(saved.contentHash, 'writer');
     assert.deepEqual(controls.forgotten, [copy.blobHash, copy.blobHash]);
-    assert.equal(yield* Effect.promise(() => writer.getRecord(saved.contentHash)), null);
+    assert.equal(yield* Effect.promise(() => writer.getRecord(saved.copyId ?? saved.contentHash)), null);
   })));
 
 await test('clear excludes new saves, discovery and contribution until cleanup completes', () =>
@@ -863,27 +860,27 @@ await test('canceling a save joins its local write before allowing cleanup or co
     await canceled;
     writer.saveRecord = saveRecord;
   }
-  assert.ok(await writer.getRecord(copy.contentHash), 'The completed local write remains recoverable');
+  assert.ok(await writer.getRecord(copy.blobHash), 'The completed local write remains recoverable');
   await Effect.runPromise(archive.clearEffect());
-  assert.equal(await writer.getRecord(copy.contentHash), null);
+  assert.equal(await writer.getRecord(copy.blobHash), null);
 });
 
-await test('contributed files remain manageable under eviction and repeated saves reuse their exact bytes', async () => {
+await test('contributed exact files remain manageable under eviction while later timestamp variants stay independent', async () => {
   const {archive, writer, controls} = fixture({maxWriterRecords: 2});
   const input = article('retained contribution');
   const saved = await Effect.runPromise(archive.saveEffect(input, {share: true}));
-  const original = await writer.getRecord(saved.contentHash);
+  const original = await writer.getRecord(saved.copyId ?? saved.contentHash);
   assert.ok(original?.meshRetained);
   await Effect.runPromise(archive.saveEffect(article('older private')));
   await Effect.runPromise(archive.saveEffect(article('newer private')));
   assert.equal((await archive.libraryEffect().pipe(Effect.runPromise)).length, 2);
-  assert.ok(await writer.getRecord(saved.contentHash));
+  assert.ok(await writer.getRecord(saved.copyId ?? saved.contentHash));
   await Effect.runPromise(archive.saveEffect({...input, capturedAt: input.capturedAt + 1}));
-  assert.equal((await writer.getRecord(saved.contentHash))?.blobHash, original.blobHash);
-  assert.equal((await writer.getRecord(saved.contentHash))?.meshRetained, true);
+  assert.equal((await writer.getRecord(saved.copyId ?? saved.contentHash))?.blobHash, original.blobHash);
+  assert.equal((await writer.getRecord(saved.copyId ?? saved.contentHash))?.meshRetained, true);
   await Effect.runPromise(archive.removeEffect(saved.contentHash, 'writer'));
   assert.ok(controls.forgotten.includes(original.blobHash));
-  assert.equal(await writer.getRecord(saved.contentHash), null);
+  assert.equal(await writer.getRecord(saved.copyId ?? saved.contentHash), null);
 });
 await test('canceling a failed listing keeps a potentially pinned copy visible until explicit removal', async () => {
   const {archive, writer, controls} = fixture({maxWriterRecords: 1});
@@ -891,7 +888,7 @@ await test('canceling a failed listing keeps a potentially pinned copy visible u
   const saved = await Effect.runPromise(archive.saveEffect(article('listing failed'), {share: true}));
   assert.ok(saved.shareError);
   await Effect.runPromise(archive.discardShareEffect(saved.contentHash));
-  const record = await writer.getRecord(saved.contentHash);
+  const record = await writer.getRecord(saved.copyId ?? saved.contentHash);
   assert.equal(record?.pendingShare, false);
   assert.equal(record?.meshRetained, true);
   await assert.rejects(Effect.runPromise(archive.saveEffect(article('next private'))), /full/);
@@ -905,7 +902,6 @@ await test('Manage exposes orphaned contributions for explicit removal without c
   const saved = await Effect.runPromise(archive.saveEffect(article('private remains')));
   const orphan = await encodeArticle(article('previously evicted contribution'));
   retained.set(orphan.blobHash, {blobHash: orphan.blobHash, size: orphan.size});
-  await reader.saveRecord(orphan, {shared: true});
   const rows = await Effect.runPromise(archive.libraryEffect());
   const entry = rows.find(row => row.source === 'mesh');
   assert.equal(entry?.contentHash, orphan.blobHash);
@@ -917,17 +913,17 @@ await test('Manage exposes orphaned contributions for explicit removal without c
   controls.failForget = false;
   await Effect.runPromise(archive.removeEffect(orphan.blobHash, 'mesh'));
   assert.equal(retained.size, 0);
-  assert.ok(await writer.getRecord(saved.contentHash));
-  assert.ok(await reader.getRecord(orphan.contentHash));
+  assert.ok(await writer.getRecord(saved.copyId ?? saved.contentHash));
+  assert.equal(await reader.getRecord(orphan.blobHash), null);
 });
 await test('existing reservations protect old writer records before quota enforcement', async () => {
   const {archive, writer, retained} = fixture({maxWriterRecords: 1});
   const saved = await Effect.runPromise(archive.saveEffect(article('old writer contribution')));
-  const file = await writer.getRecord(saved.contentHash);
+  const file = await writer.getRecord(saved.copyId ?? saved.contentHash);
   assert.ok(file);
   retained.set(file.blobHash, {blobHash: file.blobHash, size: file.size});
   await assert.rejects(Effect.runPromise(archive.saveEffect(article('incoming private'))), /full/);
-  assert.equal((await writer.getRecord(saved.contentHash))?.meshRetained, true);
+  assert.equal((await writer.getRecord(saved.copyId ?? saved.contentHash))?.meshRetained, true);
   assert.equal((await Effect.runPromise(archive.libraryEffect())).some(row => row.source === 'mesh'), false);
   await assert.rejects(Effect.runPromise(archive.removeEffect(file.blobHash, 'mesh')), /through its saved article/);
   await Effect.runPromise(archive.removeEffect(saved.contentHash, 'writer'));
@@ -958,8 +954,8 @@ await test('reset contributions preserves every private/downloaded byte and hist
   await f.reader.saveRecord(downloaded, {shared: true});
   f.controls.failListing = true;
   const pending = await Effect.runPromise(f.archive.saveEffect(article('Pending reset fixture'), {share: true}));
-  await f.writer.setShared(pending.contentHash, true, Date.now());
-  await f.reader.retainForMesh(downloaded.contentHash);
+  await f.writer.setShared(pending.copyId ?? pending.contentHash, true, Date.now());
+  await f.reader.retainForMesh(downloaded.blobHash);
   // Damaged article bytes still belong to the user and reset must not decode/evict them.
   await f.writer.store.update(records => records.map(record => record.contentHash === privateCopy.contentHash
     ? {...record, bytes: new Uint8Array([0])} : record));
@@ -988,17 +984,17 @@ await test('reset failure keeps archive recovery state and retry reconciles meta
   f.controls.failListing = true;
   const pending = await Effect.runPromise(f.archive.saveEffect(article('Reset retry fixture'), {share: true}));
   await assert.rejects(Effect.runPromise(f.archive.resetContributionsEffect()), /Derived mesh reset failed/);
-  assert.equal((await f.writer.getRecord(pending.contentHash))?.pendingShare, true);
+  assert.equal((await f.writer.getRecord(pending.copyId ?? pending.contentHash))?.pendingShare, true);
   assert.ok(await f.receipts.get(pending.contentHash));
   const original = f.writer.resetContributions.bind(f.writer);
   f.writer.resetContributions = () => Promise.reject(new Error('Archive flag update failed'));
   await assert.rejects(Effect.runPromise(f.archive.resetContributionsEffect()), /Archive flag update failed/);
   assert.equal(f.retained.size, 0);
   assert.ok(await f.receipts.get(pending.contentHash));
-  assert.equal((await f.writer.getRecord(pending.contentHash))?.pendingShare, true);
+  assert.equal((await f.writer.getRecord(pending.copyId ?? pending.contentHash))?.pendingShare, true);
   f.writer.resetContributions = original;
   await Effect.runPromise(f.archive.resetContributionsEffect());
-  const record = await f.writer.getRecord(pending.contentHash);
+  const record = await f.writer.getRecord(pending.copyId ?? pending.contentHash);
   assert.equal(record?.pendingShare, false);
   assert.equal(record?.meshRetained, false);
   assert.equal(await f.receipts.get(pending.contentHash), null);
@@ -1024,7 +1020,7 @@ await test('reset excludes competing archive workflows and canceled reset joins 
   await assert.rejects(Effect.runPromise(f.archive.browseEffect(article('Page').url)), /cleanup/);
   await Effect.runPromise(Deferred.succeed(gate, undefined));
   await rejected;
-  assert.equal((await f.writer.getRecord(saved.contentHash))?.pendingShare, false);
+  assert.equal((await f.writer.getRecord(saved.copyId ?? saved.contentHash))?.pendingShare, false);
   assert.equal((await Effect.runPromise(f.archive.saveEffect(article('After reset')))).shared, false);
 });
 
@@ -1034,4 +1030,62 @@ await test('failed global unpin explains explicit reset while preserving the pri
   const saved = await Effect.runPromise(f.archive.saveEffect(article('Preserved after cleanup failure')));
   await assert.rejects(Effect.runPromise(f.archive.clearEffect()), /Native cleanup failed.*Options → Reset contributions/);
   assert.equal((await Effect.runPromise(f.archive.readEffect(saved.contentHash))).article.title, 'Preserved after cleanup failure');
+});
+
+await test('one archive keeps pending exact file A isolated from private save, cancel, rejected share and removal of equal-content file B', async () => {
+  const {archive, writer, controls, receipts} = fixture();
+  controls.failListing = true;
+  const input = article('same content, separate files');
+  const pending = await Effect.runPromise(archive.saveEffect(input, {share: true}));
+  assert.ok(pending.copyId);
+  const first = await archive.recordEffect(pending.copyId).pipe(Effect.runPromise);
+  const receipt = await receipts.get(first.contentHash);
+  assert.ok(receipt);
+  const saved = await Effect.runPromise(archive.saveEffect({...input, capturedAt: input.capturedAt + 1000}));
+  assert.ok(saved.copyId);
+  assert.notEqual(saved.copyId, pending.copyId);
+  assert.equal(saved.contentHash, pending.contentHash);
+  assert.equal((await archive.readEffect(saved.copyId).pipe(Effect.runPromise)).article.capturedAt, input.capturedAt + 1000);
+  assert.equal((await archive.readEffect(pending.copyId).pipe(Effect.runPromise)).article.capturedAt, input.capturedAt);
+  await assert.rejects(archive.contributeEffect(saved.copyId).pipe(Effect.runPromise), /other pending file/);
+  await archive.discardShareEffect(saved.copyId).pipe(Effect.runPromise);
+  assert.deepEqual(await receipts.get(first.contentHash), receipt);
+  assert.equal((await writer.getRecord(pending.copyId))?.pendingShare, true);
+  assert.equal((await writer.getRecord(saved.copyId))?.pendingShare, false);
+  await archive.removeEffect(saved.copyId, 'article').pipe(Effect.runPromise);
+  assert.deepEqual(await receipts.get(first.contentHash), receipt);
+  assert.equal(controls.forgotten.includes(first.blobHash), false);
+  assert.equal((await writer.getRecord(pending.copyId))?.pendingShare, true);
+  controls.failListing = false;
+  assert.equal((await archive.contributeEffect(pending.contentHash).pipe(Effect.runPromise)).cid, cidFor(first));
+});
+await test('removing a damaged recovery row cannot unpin or discard the healthy exact owner with the same claimed file hash', async () => {
+  const {archive, writer, controls, receipts} = fixture();
+  controls.failListing = true;
+  const saved = await archive.saveEffect(article('healthy retained owner'), {share: true}).pipe(Effect.runPromise);
+  assert.ok(saved.copyId);
+  const copy = await writer.getRecord(saved.copyId);
+  assert.ok(copy);
+  const receipt = await receipts.get(copy.contentHash);
+  await writer.store.update(records => {const first = records[0]; assert.ok(first); return [...records, {...first, id: 'legacy:damaged', bytes: new Uint8Array([1])}];});
+  await archive.removeEffect('legacy:damaged', 'article').pipe(Effect.runPromise);
+  assert.deepEqual(await receipts.get(copy.contentHash), receipt);
+  assert.deepEqual(controls.forgotten, []);
+  assert.deepEqual((await writer.getRecord(saved.copyId))?.bytes, copy.bytes);
+});
+
+await test('a damaged private canonical file cannot hide a healthy public recovery file or redirect its local catalog card', async () => {
+  const {archive, writer: copies} = fixture();
+  const saved = await archive.saveEffect(article('recoverable catalog file')).pipe(Effect.runPromise);
+  assert.ok(saved.copyId);
+  await copies.store.update(records => {
+    const first = records[0]; assert.ok(first);
+    return [{...first, bytes: new Uint8Array([1])}, {...first, id: 'legacy:healthy', shared: true}];
+  });
+  await assert.rejects(archive.readEffect(saved.copyId).pipe(Effect.runPromise));
+  const entries = await archive.localCatalogEffect(article('same url').url).pipe(Effect.runPromise);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0]?.copyId, 'legacy:healthy');
+  assert.equal((await archive.readEffect('legacy:healthy').pipe(Effect.runPromise)).article.title, 'recoverable catalog file');
+  assert.equal((await archive.libraryEffect().pipe(Effect.runPromise)).length, 2, 'Damaged metadata stays visible for explicit removal');
 });

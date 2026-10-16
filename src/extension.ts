@@ -60,7 +60,7 @@ const messageSchema = Schema.Union([
   Schema.Struct({
     ...command("DELETE"),
     id,
-    source: Schema.Literals(["reader", "writer", "mesh"]),
+    source: Schema.Literals(["article", "reader", "writer", "mesh"]),
   }),
   Schema.Struct(command("CLEAR")),
   Schema.Struct(command("STOP_MESH")),
@@ -75,8 +75,7 @@ export function startBackground() {
   const archive = new ArticleArchive({
     network: new EmberNetwork({ identity: installationIdentity, ipfs: mesh }),
     contributions,
-    writer: new LocalVault({retainedFiles: async () => (await contributions.list()).map(record => record.blobHash)}),
-    reader: new LocalVault({ name: "emberpage-reader-v1" }),
+    copies: new LocalVault({retainedFiles: async () => (await contributions.list()).map(record => record.blobHash)}),
     catalog: new CatalogLedger(),
     votes: new VoteLedger(),
     receipts: new ShareReceipts(),

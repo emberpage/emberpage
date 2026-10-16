@@ -21,7 +21,7 @@ export interface Replies {
   SAVE: ShareResult;
   DISCARD: boolean;
   DRAFT: Article & { textContent: string };
-  READ: { article: Article; rating: Rating; shared?: boolean };
+  READ: { article: Article; rating: Rating; shared?: boolean; copyId?: string; contentHash?: string };
   RATE: Rating;
   RATINGS: Rating & {warning?: string};
 }

@@ -24,7 +24,7 @@ Capture time and optional metadata do not affect content identity. Serialization
 
 ## Browser contribution
 
-Helia/libp2p runs in the extension’s offscreen document, with blocks, pins, and node identity persisted in IndexedDB. Sharing stores the exact saved bytes, verifies the retained file, and obtains public peer routes before announcing it. Opening a downloaded copy also caches the validated article in the reader vault; **Keep available** explicitly contributes it under contributor quotas.
+Helia/libp2p runs in the extension’s offscreen document, with blocks, pins, and node identity persisted in IndexedDB. Sharing stores the exact saved bytes, verifies the retained file, and obtains public peer routes before announcing it. Opening a downloaded copy also caches the validated file in the same local article archive; **Keep available** explicitly contributes it under contributor quotas.
 
 Only signed public WSS circuit/WebRTC routes are accepted: configured bootstrap relays or validated public AutoTLS `libp2p.direct` relays. Reject private/reserved addresses, malformed peer IDs, duplicate routes, and arbitrary HTTP endpoints. Listings contain 1–3 routes; a reader may combine at most 12 distinct validated routes for an identical file. libp2p authenticates peer identities, and the file’s hashes/CID remain independently verified.
 
@@ -48,7 +48,7 @@ Content:
 
 Hashes are 64 lowercase hex characters. Title is nonblank; title/byline each ≤500 characters; URL ≤4096. Normalized records add `{id,pubkey,createdAt}`. Verify event ID/signature, singleton tags, format, URL hash, CID, routes, sizes, and timestamps. Only known fields influence display/ranking.
 
-Publish after verified retention. Persist `{contentHash,blobHash,size,cid,routes,pinned}` for unfinished sharing. Publication failure retains the local file and receipt; explicit retry reuses the retained file. Pending copies remain protected. Successful listing publication is separate from remotely verified retrieval.
+Publish after verified retention. Persist `{contentHash,copyId,blobHash,size,cid,routes,pinned}` for unfinished sharing. Publication failure retains the local file and receipt; explicit retry reuses the retained file. Pending copies remain protected. Successful listing publication is separate from remotely verified retrieval.
 
 **Find saved copies** queries kind 8965, listing namespace, current normalized URL hash, and the last 30 days, with at most 100 metadata events. Locally verify the URL again. The aggregator may query across URLs.
 
@@ -74,8 +74,7 @@ Only verified survivors merge by content hash. Rank by `(up-down+2)/(ageHours+2)
 | --- | --- |
 | File / expanded JSON | 2 MiB each |
 | Capture images | 10; WebP quality 0.8, longest edge 1,600 px; 1 MiB data-URI total |
-| Contributor vault | 100 records / 16 MiB stored files / 16 MiB expanded JSON |
-| Reader vault | Same, independently |
+| Article archive | 200 exact files / 32 MiB logical records / 32 MiB expanded JSON |
 | Shared IPFS snapshots | 100 records / 16 MiB snapshot payloads |
 | IPFS block store | 32 MiB actual block bytes |
 | Mesh block reads/serving | Durable 64 MiB hourly window; aggregate 256 KiB/s read pacing; backlog ≤8 seconds |
@@ -83,7 +82,7 @@ Only verified survivors merge by content hash. Rank by `(up-down+2)/(ageHours+2)
 | Vote ledger | 5,000 events / 4 MiB |
 | Pending receipts | 20 records / 256 KiB |
 
-Vault writes are atomic, evict whole least-recently-used records, and reject writes when only protected contributions or pending shares remain. Writer records are reserved before a pin attempt; cancellation cannot strand a retained pin without a Manage entry. Re-saving identical contributed content keeps its retained file bytes. Browsing cannot evict contributor articles. Mesh payload accounting is separate from browser database/block/index overhead. Removing a contributor record or clearing the archive reclaims its retained IPFS pins; cleanup failure keeps the saved record for retry. Pausing retains pins. Article eviction and removal do not retract copies elsewhere. Image overflow keeps preview placeholders and blocks save/share until explicit text-only recovery or discard.
+Vault writes are atomic, evict whole least-recently-used records, and reject writes when only protected contributions or pending shares remain. Selected exact-file records are reserved before a pin attempt; cancellation cannot strand a retained pin without a Manage entry. Capture timestamps or compression may produce distinct files with the same contentHash; storage and sharing use each local file id, while ranking/votes still group contentHash. Browsing cannot evict pending or retained files. Mesh payload accounting is separate from browser database/block/index overhead. Removing the last archive reference to a retained exact file or clearing the archive reclaims its retained IPFS pins; cleanup failure keeps the saved record for retry. Pausing retains pins. Article eviction and removal do not retract copies elsewhere. Image overflow keeps preview placeholders and blocks save/share until explicit text-only recovery or discard.
 
 Bodies have no age expiry. Discovery covers 30 days; popularity covers seven. There is no automatic renewal, deletion, or guaranteed storage lifetime.
 

@@ -165,11 +165,11 @@ await test('LRU whole-record eviction keeps the recently read copy and survives 
       clock++;
       await vault.saveRecord(b);
       clock++;
-      await vault.getRecord(a.contentHash);
+      await vault.getRecord(a.blobHash);
       clock++;
       await vault.saveRecord(c);
-      assert.equal(await vault.getRecord(b.contentHash), null);
-      assert.ok(await vault.getRecord(a.contentHash));
+      assert.equal(await vault.getRecord(b.blobHash), null);
+      assert.ok(await vault.getRecord(a.blobHash));
       clock += 90 * 86400000;
       assert.equal((await vault.listRecords()).length, 2);
       const stored = await vault.store.update();
@@ -189,7 +189,7 @@ await test('byte quotas and pending-share protection fail atomically without los
         vault = new LocalVault({ name: name(), indexedDB, maxRecords: 1 });
       await vault.saveRecord(copy, { pendingShare: true });
       await vault.saveRecord(copy);
-      const pending = await vault.getRecord(copy.contentHash);
+      const pending = await vault.getRecord(copy.blobHash);
       assert.ok(pending);
       assert.equal(pending.pendingShare, true);
       const before = await vault.listRecords(),
@@ -201,7 +201,7 @@ await test('byte quotas and pending-share protection fail atomically without los
       assert.ok(prior);
       assert.equal(retained.contentHash, prior.contentHash);
       const records = await vault.store.update(),
-        budget = recordBytes(records[0]);
+        budget = recordBytes({...records[0], id: undefined});
       const constrained = new LocalVault({
         name: name(),
         indexedDB,
@@ -209,11 +209,11 @@ await test('byte quotas and pending-share protection fail atomically without los
       });
       await assert.rejects(constrained.saveRecord(copy), /size limit/);
       assert.deepEqual(await constrained.listRecords(), []);
-      await vault.setPending(copy.contentHash, false);
+      await vault.setPending(copy.blobHash, false);
       await vault.saveRecord(next);
-      assert.equal(await vault.getRecord(copy.contentHash), null);
-      await vault.setShared(next.contentHash, true, now);
-      const shared = await vault.getRecord(next.contentHash);
+      assert.equal(await vault.getRecord(copy.blobHash), null);
+      await vault.setShared(next.blobHash, true, now);
+      const shared = await vault.getRecord(next.blobHash);
       assert.ok(shared);
       assert.equal(shared.listedAt, now);
     })
@@ -234,15 +234,15 @@ await test('a rejected read cannot protect a damaged copy from LRU eviction', as
     return {...record, bytes};
   }));
   clock++;
-  await assert.rejects(vault.getRecord(damaged.contentHash), /hash/);
+  await assert.rejects(vault.getRecord(damaged.blobHash), /hash/);
   assert.equal((await vault.store.update()).find(record => record.contentHash === damaged.contentHash)?.lastAccessedAt, before);
   clock++;
   await vault.saveRecord(incoming);
   assert.deepEqual(new Set((await vault.listSummaries()).map(record => record.contentHash)), new Set([healthy.contentHash, incoming.contentHash]));
-  assert.equal(await vault.getRecord(damaged.contentHash), null);
-  assert.ok(await vault.getRecord(healthy.contentHash));
+  assert.equal(await vault.getRecord(damaged.blobHash), null);
+  assert.ok(await vault.getRecord(healthy.blobHash));
 });
-await test('reader and contributor vaults stay separate and concurrent writes retain count bounds', () =>
+await test('independently named vaults and concurrent writes retain count bounds', () =>
   Effect.runPromise(
     Effect.promise(async () => {
       const writer = new LocalVault({ name: name(), indexedDB }),
@@ -255,9 +255,9 @@ await test('reader and contributor vaults stay separate and concurrent writes re
         )
       );
       assert.equal((await reader.listRecords()).length, 2);
-      assert.ok(await writer.getRecord(own.contentHash));
+      assert.ok(await writer.getRecord(own.blobHash));
       await reader.clear();
-      assert.ok(await writer.getRecord(own.contentHash));
+      assert.ok(await writer.getRecord(own.blobHash));
     })
   ));
 await test('receipts reserve quota before pinning, persist pinned state, and never silently evict obligations', () =>
@@ -315,5 +315,7 @@ await test('URL-scoped vault listing filters unrelated metadata before body deco
     clock=initial-2000;
     const scoped=await vault.listRecords(`${selected.article.url}?utm_source=test#heading`);
     assert.deepEqual(scoped.map(record=>record.article.url),[selected.article.url]);
-    await assert.rejects(vault.listRecords(),/Invalid article fields/,'An unscoped read would attempt the unrelated future-dated body');
+    assert.deepEqual((await vault.listRecords()).map(record => record.id), [selected.blobHash], 'Catalog lists isolate a rejected row');
+    await assert.rejects(vault.getRecord(unrelated.blobHash), /Invalid article fields/, 'Direct reading still rejects the invalid body');
+    assert.equal((await vault.listSummaries()).length, 2, 'Rejected files remain visible for explicit removal');
   })));

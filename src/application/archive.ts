@@ -36,7 +36,7 @@ interface CopyStore {
   saveRecord(
     copy: ArticleCopy,
     options?: { shared?: boolean; pendingShare?: boolean },
-  ): Promise<unknown>;
+  ): Promise<ArticleCopy>;
   getRecord(hash: string): Promise<ArticleCopy | null>;
   listRecords(url?: string): Promise<ArticleCopy[]>;
   listSummaries(url?: string): Promise<SavedCopySummary[]>;
@@ -50,8 +50,7 @@ interface CopyStore {
 interface ArchiveOptions {
   network: ArticleNetwork;
   contributions: {list(): Promise<readonly {blobHash: string; size: number}[]>};
-  writer: CopyStore;
-  reader: CopyStore;
+  copies: CopyStore;
   catalog: {
     ingest(listings: Listing[]): Promise<unknown>;
     list(): Promise<Listing[]>;
@@ -104,8 +103,7 @@ function discoveryCandidates(listings: Listing[]) {
 export class ArticleArchive {
   readonly #network: ArchiveOptions["network"];
   readonly #contributions: ArchiveOptions["contributions"];
-  readonly #writer: ArchiveOptions["writer"];
-  readonly #reader: ArchiveOptions["reader"];
+  readonly #copies: ArchiveOptions["copies"];
   readonly #catalog: ArchiveOptions["catalog"];
   readonly #votes: ArchiveOptions["votes"];
   readonly #receipts: ArchiveOptions["receipts"];
@@ -119,8 +117,7 @@ export class ArticleArchive {
   constructor(options: ArchiveOptions) {
     this.#network = options.network;
     this.#contributions = options.contributions;
-    this.#writer = options.writer;
-    this.#reader = options.reader;
+    this.#copies = options.copies;
     this.#catalog = options.catalog;
     this.#votes = options.votes;
     this.#receipts = options.receipts;
@@ -184,15 +181,10 @@ export class ArticleArchive {
       encodeArticle({ ...article, content: inspection.content }),
     );
     return yield* this.#mutateCopy(copy.contentHash, Effect.gen({self: this}, function* () {
-      const retained = (yield* io(() => this.#writer.listSummaries())).find(
-        record => record.contentHash === copy.contentHash && record.meshRetained,
-      );
-      const previous = retained ? yield* io(() => this.#writer.getRecord(copy.contentHash)) : null;
-      const saved = previous ?? copy;
-      yield* io(() => this.#writer.saveRecord(saved, { pendingShare: share }));
+      const saved = yield* io(() => this.#copies.saveRecord(copy, {pendingShare: share}));
       if (share) return yield* this.#shareEffect(saved);
-      yield* this.#discardShareEffect(copy.contentHash);
-      return { contentHash: copy.contentHash, shared: false };
+      yield* this.#discardShareEffect(saved);
+      return { contentHash: saved.contentHash, copyId: saved.id ?? saved.blobHash, shared: saved.shared === true };
     }));
   });
 
@@ -200,6 +192,7 @@ export class ArticleArchive {
     this: ArticleArchive,
     copy: ArticleCopy,
   ): Effect.fn.Return<ShareResult, Error> {
+    const localId = copy.id ?? copy.blobHash;
     let receipt: ShareReceipt | null = null;
     let listing: (Listing & {warning?: string}) | undefined;
     const workflow = Effect.gen({ self: this }, function* () {
@@ -207,34 +200,36 @@ export class ArticleArchive {
         ShareResult,
         Error
       > {
-        if (!(yield* io(() => this.#writer.setPending(copy.contentHash, true))))
+        if (!(yield* io(() => this.#copies.setPending(localId, true))))
           return yield* rejected(
             "This saved copy was removed. Open the original page and choose Save article again.",
           );
-        receipt = yield* io(() => this.#receipts.get(copy.contentHash));
+        const pendingReceipt = yield* io(() => this.#receipts.get(copy.contentHash));
+        if (pendingReceipt && (pendingReceipt.blobHash !== copy.blobHash ||
+          (pendingReceipt.copyId ?? pendingReceipt.blobHash) !== localId))
+          return yield* rejected("Finish or cancel this article's other pending file before sharing this copy.");
+        receipt = pendingReceipt;
         if (
           !(yield* this.#eligible([
             { ...copy, listedAt: copy.listedAt ?? Date.now() },
           ])).length
         ) {
           if (!receipt)
-            yield* io(() => this.#writer.setPending(copy.contentHash, false));
+            yield* io(() => this.#copies.setPending(localId, false));
           return {
             contentHash: copy.contentHash,
+            copyId: localId,
             shared: false,
             localSaved: true,
             validationError:
               "This copy is too short or incomplete to share. You can keep it on this device.",
           };
         }
-        if (receipt && receipt.blobHash !== copy.blobHash)
-          return yield* rejected(
-            "Open Options → Manage saved articles and cancel unfinished sharing before sharing a new copy.",
-          );
         if (!receipt)
           receipt = yield* io(() =>
             this.#receipts.put({
               contentHash: copy.contentHash,
+              copyId: localId,
               blobHash: copy.blobHash,
               size: copy.size,
               pinned: false,
@@ -242,11 +237,12 @@ export class ArticleArchive {
           );
         {
           // Reserve the visible archive record before a pin can survive cancellation.
-          yield* io(() => this.#writer.retainForMesh(copy.contentHash));
+          yield* io(() => this.#copies.retainForMesh(localId));
           // Idempotent local pins refresh the live peer routes on each explicit retry.
           receipt = {
             ...(yield* this.#network.pinEffect(copy)),
             contentHash: copy.contentHash,
+            copyId: localId,
             pinned: true,
           };
           const saved = receipt;
@@ -257,17 +253,18 @@ export class ArticleArchive {
         listing = yield* this.#network.publishListingEffect(copy, {cid:receipt.cid,blobHash:receipt.blobHash,size:receipt.size,routes:receipt.routes});
         const accepted = listing;
         yield* io(() =>
-          this.#writer.setShared(copy.contentHash, true, accepted.createdAt),
+          this.#copies.setShared(localId, true, accepted.createdAt),
         );
         yield* io(() => this.#catalog.ingest([accepted]));
         yield* io(() => this.#receipts.delete(copy.contentHash));
-        yield* io(() => this.#writer.setPending(copy.contentHash, false));
-        return { contentHash: copy.contentHash, shared: true, pinned: true, cid: receipt.cid, ...(accepted.warning ? {warning:accepted.warning} : {}) };
+        yield* io(() => this.#copies.setPending(localId, false));
+        return { contentHash: copy.contentHash, copyId: localId, shared: true, pinned: true, cid: receipt.cid, ...(accepted.warning ? {warning:accepted.warning} : {}) };
       }).pipe(
         Effect.catch((error) => {
           if (listing)
             return Effect.succeed<ShareResult>({
               contentHash: copy.contentHash,
+              copyId: localId,
               shared: true,
               localSaved: true,
               pinned: true,
@@ -278,6 +275,7 @@ export class ArticleArchive {
           if (receipt)
             return Effect.succeed<ShareResult>({
               contentHash: copy.contentHash,
+              copyId: localId,
               shared: false,
               localSaved: true,
               pinned: receipt.pinned,
@@ -285,7 +283,7 @@ export class ArticleArchive {
               shareError: error.message,
             });
           return io(() =>
-            this.#writer.setPending(copy.contentHash, false),
+            this.#copies.setPending(localId, false),
           ).pipe(Effect.andThen(Effect.fail(error)));
         }),
       );
@@ -294,15 +292,19 @@ export class ArticleArchive {
   });
 
   readonly #discardShareEffect = Effect.fn("ArticleArchive.discardShare")(
-    function* (this: ArticleArchive, hash: string) {
-      yield* io(() => this.#receipts.delete(hash));
-      yield* io(() => this.#writer.setPending(hash, false));
+    function* (this: ArticleArchive, copy: Pick<ArticleCopy, "id" | "contentHash" | "blobHash">) {
+      const receipt = yield* io(() => this.#receipts.get(copy.contentHash));
+      const localId = copy.id ?? copy.blobHash;
+      if (receipt && receipt.blobHash === copy.blobHash && (receipt.copyId ?? receipt.blobHash) === localId)
+        yield* io(() => this.#receipts.delete(copy.contentHash));
+      yield* io(() => this.#copies.setPending(localId, false));
     },
   );
   readonly discardShareEffect = Effect.fn("ArticleArchive.cancelSharing")(function* (
-    this: ArticleArchive, hash: string,
+    this: ArticleArchive, id: string,
   ) {
-    yield* this.#mutateCopy(hash, this.#discardShareEffect(hash));
+    const copy = yield* this.#summaryEffect(id);
+    if (copy) yield* this.#mutateCopy(copy.contentHash, this.#discardShareEffect(copy));
   });
 
   readonly #discoverEffect = Effect.fn("ArticleArchive.discover")(function* (
@@ -328,17 +330,17 @@ export class ArticleArchive {
           return eligible;
         }).pipe(Effect.catch(() => Effect.succeed(null))),
       { concurrency: 2 },
-    )).filter((copy): copy is EligibleCopy => copy !== null);
+    )).filter(copy => copy !== null);
     const snapshots = new Map<string, EligibleCopy>();
     for (const copy of inspected) {
-      const previous = snapshots.get(copy.contentHash);
+      const previous = snapshots.get(copy.blobHash);
       if (previous) previous.listedAt = Math.min(previous.listedAt, copy.listedAt);
-      else snapshots.set(copy.contentHash, copy);
+      else snapshots.set(copy.blobHash, copy);
     }
     const accepted = (yield* Effect.forEach([...snapshots.values()],
-      copy => io(() => this.#reader.saveRecord(copy, {shared:true})).pipe(
-        Effect.as(copy), Effect.catch(() => Effect.succeed(null))),
-      {concurrency:2})).filter((copy): copy is EligibleCopy => copy !== null);
+      copy => io(() => this.#copies.saveRecord(copy, {shared:true})).pipe(
+        Effect.map(saved => ({...copy, id: saved.id})), Effect.catch(() => Effect.succeed(null))),
+      {concurrency:2})).filter(copy => copy !== null);
     let warning = directoryWarning;
     if (accepted.length) {
       const ratingsWarning = yield* Effect.gen({ self: this }, function* () {
@@ -394,8 +396,15 @@ export class ArticleArchive {
     this: ArticleArchive,
     copies: EligibleCopy[],
   ) {
+    const grouped = new Map<string, EligibleCopy>();
+    for (const copy of copies) {
+      const previous = grouped.get(copy.contentHash);
+      if (previous) previous.listedAt = Math.min(previous.listedAt, copy.listedAt);
+      else grouped.set(copy.contentHash, {...copy});
+    }
+    const snapshots = [...grouped.values()];
     const pairs = yield* Effect.forEach(
-      copies,
+      snapshots,
       (copy) =>
         io(() => this.#votes.summarize(copy.contentHash)).pipe(
           Effect.map((rating) => [copy.contentHash, rating] as const),
@@ -403,9 +412,10 @@ export class ArticleArchive {
       { concurrency: 2 },
     );
     const ratings = new Map(pairs);
-    return rankCandidates(copies, ratings).map(
+    return rankCandidates(snapshots, ratings).map(
       (copy: EligibleCopy & { score: number }) => ({
         contentHash: copy.contentHash,
+        copyId: copy.id ?? copy.blobHash,
         urlHash: copy.urlHash,
         url: copy.article.url,
         title: copy.article.title,
@@ -420,22 +430,25 @@ export class ArticleArchive {
   readonly localCatalogEffect = Effect.fn("ArticleArchive.localCatalog")(
     function* (this: ArticleArchive, rawUrl: string) {
       const url = yield* Effect.try({try: () => normalizeUrl(rawUrl), catch: failure});
-      const copies = [
-        ...(yield* io(() => this.#reader.listRecords(url))),
-        ...(yield* io(() => this.#writer.listRecords(url))),
-      ].filter((record) => record.shared && record.article.url === url);
+      const copies = (yield* io(() => this.#copies.listRecords(url))).filter((record) => record.shared && record.article.url === url);
       return yield* this.#entriesEffect(yield* this.#eligible(copies));
     },
   );
+  readonly #summaryEffect = Effect.fn("ArticleArchive.selectCopy")(function* (this: ArticleArchive, id: string) {
+    const summaries = yield* io(() => this.#copies.listSummaries());
+    const exact = summaries.find(copy => copy.id === id);
+    if (exact) return exact;
+    const pending = yield* io(() => this.#receipts.get(id));
+    return (pending ? summaries.find(copy => copy.id === (pending.copyId ?? pending.blobHash)) : undefined) ??
+      summaries.filter(copy => copy.contentHash === id).sort((a, b) =>
+        Number(b.pendingShare) - Number(a.pendingShare) || Number(Boolean(b.meshRetained)) - Number(Boolean(a.meshRetained)) ||
+        Number(b.shared) - Number(a.shared) || b.capturedAt - a.capturedAt || a.id.localeCompare(b.id))[0];
+  });
   readonly recordEffect = Effect.fn("ArticleArchive.record")(function* (
-    this: ArticleArchive,
-    hash: string,
+    this: ArticleArchive, hash: string,
   ) {
-    const writer = yield* io(() => this.#writer.getRecord(hash));
-    const reader = writer?.shared
-      ? null
-      : yield* io(() => this.#reader.getRecord(hash));
-    const record = writer?.shared ? writer : reader || writer;
+    const selected = yield* this.#summaryEffect(hash);
+    const record = selected ? yield* io(() => this.#copies.getRecord(selected.id)) : null;
     if (!record)
       return yield* rejected(
         "This saved copy was removed. Open the original page and choose Find saved copies or Save article.",
@@ -445,17 +458,12 @@ export class ArticleArchive {
   readonly contributeEffect = Effect.fn("ArticleArchive.contribute")(function* (
     this: ArticleArchive, hash: string,
   ) {
-    return yield* this.#mutateCopy(hash, Effect.gen({self: this}, function* () {
-      const retained = yield* io(() => this.#writer.getRecord(hash));
-      const copy = retained ?? (yield* this.recordEffect(hash));
-      if (!retained) {
-        if (!(yield* this.#eligible([copy])).length)
-          return yield* rejected("This saved snapshot is too short or incomplete to share.");
-        yield* io(() => this.#writer.saveRecord(copy, {pendingShare:true}));
-      }
-      return yield* this.#shareEffect(copy);
-    }));
+    if (this.#maintenance) return yield* rejected(this.#maintenance === "pause" ? "Wait for contribution to pause before sharing." : "Wait for archive cleanup to finish before sharing.");
+    if (this.#activeCopies.has(hash)) return yield* rejected("Wait for this copy's current operation to finish.");
+    const copy = yield* this.recordEffect(hash);
+    return yield* this.#mutateCopy(copy.contentHash, this.#shareEffect(copy));
   });
+
   readonly readEffect = Effect.fn("ArticleArchive.read")(function* (
     this: ArticleArchive,
     hash: string,
@@ -465,8 +473,9 @@ export class ArticleArchive {
     return {
       article: { ...record.article, content: inspected.content },
       shared: record.shared,
-      contentHash: hash,
-      rating: yield* io(() => this.#votes.summarize(hash)),
+      contentHash: record.contentHash,
+      copyId: record.id ?? record.blobHash,
+      rating: yield* io(() => this.#votes.summarize(record.contentHash)),
     };
   });
   readonly rateEffect = Effect.fn("ArticleArchive.rate")(function* (
@@ -481,11 +490,11 @@ export class ArticleArchive {
       return yield* rejected("Only reader-facing copies can be rated.");
     const vote = yield* this.#network.publishVoteEffect({
       urlHash: record.urlHash,
-      contentHash: hash,
+      contentHash: record.contentHash,
       value,
     });
     yield* io(() => this.#votes.ingest([vote]));
-    return yield* io(() => this.#votes.summarize(hash));
+    return yield* io(() => this.#votes.summarize(record.contentHash));
   });
   readonly ratingsEffect = Effect.fn("ArticleArchive.ratings")(function* (
     this: ArticleArchive,
@@ -495,37 +504,29 @@ export class ArticleArchive {
     let warning: string | undefined;
     if (record.shared) {
       const votes = yield* this.#network.queryVotesEffect([
-        { urlHash: record.urlHash, contentHash: hash },
+        { urlHash: record.urlHash, contentHash: record.contentHash },
       ]);
       yield* io(() => this.#votes.ingest(votes.records));
       warning = votes.warning;
     }
-    return {...(yield* io(() => this.#votes.summarize(hash))), ...(warning ? {warning} : {})};
+    return {...(yield* io(() => this.#votes.summarize(record.contentHash))), ...(warning ? {warning} : {})};
   });
   readonly libraryEffect = Effect.fn("ArticleArchive.library")(function* (
     this: ArticleArchive,
     rawUrl?: string,
   ) {
     const url = rawUrl === undefined ? undefined : yield* Effect.try({try: () => normalizeUrl(rawUrl), catch: failure});
-    const writer = yield* io(() => this.#writer.listSummaries(url));
-    const reader = yield* io(() => this.#reader.listSummaries(url));
+    const copies = yield* io(() => this.#copies.listSummaries(url));
     const retained = url === undefined ? yield* io(() => this.#contributions.list()) : [];
-    const knownFiles = new Set(writer.map(record => record.blobHash));
+    const knownFiles = new Set(copies.map(record => record.blobHash));
     return [
       ...retained.filter(record => !knownFiles.has(record.blobHash)).map(record => ({
-        contentHash: record.blobHash, url: "", title: `Retained contribution · ${record.blobHash.slice(0, 8)}`,
+        id: record.blobHash, contentHash: record.blobHash, url: "", title: `Retained contribution · ${record.blobHash.slice(0, 8)}`,
         capturedAt: 0, shared: true, pendingShare: false, source: "mesh",
       })),
-      ...writer.map((record) => ({ ...record, source: "writer" })),
-      ...reader.map((record) => ({ ...record, source: "reader" })),
-    ].filter(record => url === undefined || record.url === url).map(({ contentHash, url, title, capturedAt, shared, pendingShare, source }) => ({
-      contentHash,
-      url,
-      title,
-      capturedAt,
-      shared,
-      pendingShare,
-      source,
+      ...copies.map(record => ({...record, source: "article"})),
+    ].filter(record => url === undefined || record.url === url).map(({id, contentHash, url, title, capturedAt, shared, pendingShare, source}) => ({
+      id, contentHash, url, title, capturedAt, shared, pendingShare, source,
     })).sort((a, b) => b.capturedAt - a.capturedAt);
   });
   readonly removeEffect = Effect.fn("ArticleArchive.remove")(function* (
@@ -537,27 +538,28 @@ export class ArticleArchive {
       return yield* this.#maintain("clear", Effect.gen({self: this}, function* () {
         const records = yield* io(() => this.#contributions.list());
         if (!records.some(record => record.blobHash === hash)) return;
-        if ((yield* io(() => this.#writer.listSummaries())).some(record => record.blobHash === hash))
+        if ((yield* io(() => this.#copies.listSummaries())).some(record => record.blobHash === hash))
           return yield* rejected("Remove this contribution through its saved article.");
         yield* this.#network.forgetEffect(hash).pipe(Effect.mapError(cleanupFailure));
       }));
-    return yield* this.#mutateCopy(hash, Effect.gen({self: this}, function* () {
-      if (source === "reader")
-        return yield* io(() => this.#reader.deleteRecord(hash));
-      const copy = (yield* io(() => this.#writer.listSummaries())).find(record => record.contentHash === hash);
-      if (copy) yield* this.#network.forgetEffect(copy.blobHash).pipe(Effect.mapError(cleanupFailure));
-      yield* this.#discardShareEffect(hash);
-      return yield* io(() => this.#writer.deleteRecord(hash));
+    const copies = yield* io(() => this.#copies.listSummaries());
+    const copy = yield* this.#summaryEffect(hash);
+    if (!copy) return;
+    return yield* this.#mutateCopy(copy.contentHash, Effect.gen({self: this}, function* () {
+      if (!copies.some(record => record.id !== copy.id && record.blobHash === copy.blobHash))
+        yield* this.#network.forgetEffect(copy.blobHash).pipe(Effect.mapError(cleanupFailure));
+      yield* this.#discardShareEffect(copy);
+      return yield* io(() => this.#copies.deleteRecord(copy.id));
     }));
   });
+
   readonly clearEffect = Effect.fn("ArticleArchive.clear")(function* (
     this: ArticleArchive,
   ) {
     return yield* this.#maintain("clear", Effect.gen({self: this}, function* () {
       yield* this.#network.clearPinsEffect().pipe(Effect.mapError(cleanupFailure));
       yield* io(() => this.#receipts.clear());
-      yield* io(() => this.#writer.clear());
-      yield* io(() => this.#reader.clear());
+      yield* io(() => this.#copies.clear());
     }));
   });
   readonly pauseEffect = Effect.fn("ArticleArchive.pause")(function* (
@@ -568,8 +570,7 @@ export class ArticleArchive {
   readonly resetContributionsEffect = Effect.fn("ArticleArchive.resetContributions")(function* (this: ArticleArchive) {
     return yield* this.#maintain("reset", Effect.gen({self: this}, function*() {
       yield* this.#network.resetPinsEffect();
-      yield* io(() => this.#writer.resetContributions());
-      yield* io(() => this.#reader.resetContributions());
+      yield* io(() => this.#copies.resetContributions());
       yield* io(() => this.#receipts.clear());
     }));
   });

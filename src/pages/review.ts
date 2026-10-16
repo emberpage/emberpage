@@ -53,7 +53,7 @@ function save(share: boolean): Promise<void> {
         return;
       }
       const reader = new URL('reader.html', location.href);
-      reader.searchParams.set('id', result.contentHash);
+      reader.searchParams.set('id', result.copyId ?? result.contentHash);
       const notice = result.warning || (share ? 'Shared publicly.' : '');
       if (notice) reader.searchParams.set('notice', notice);
       location.replace(reader.href);

@@ -68,7 +68,7 @@ function renderCatalog(entries: PopularEntry[], emptyMessage = 'No saved copies 
         entry.title,
         `Archived ${new Date(entry.capturedAt).toLocaleDateString()} · ${helpful} helpful ${helpful === 1 ? 'vote' : 'votes'}`,
         async () => {
-          await send('OPEN_COPY', { id: entry.contentHash });
+          await send('OPEN_COPY', { id: entry.copyId ?? entry.contentHash });
           status('Article opened in a new tab.');
         }
       )
@@ -119,14 +119,12 @@ async function library() {
     const detail = record.pendingShare
       ? 'Sharing unfinished'
       : record.shared
-        ? record.source === 'reader'
-          ? 'Community archive'
-          : 'Public archive'
+        ? 'Public archive'
         : 'Saved on this device';
     const row = record.source === 'mesh'
       ? item(record.title, 'The article is no longer in your archive. Remove its retained contribution to free space.')
       : item(record.title, `${managing ? hostname(record.url) + ' · ' : ''}${new Date(record.capturedAt).toLocaleString()} · ${detail}`, () =>
-        send('OPEN_COPY', { id: record.contentHash })
+        send('OPEN_COPY', { id: record.id })
       );
     const controls = document.createElement('div');
     controls.className = 'item-actions';
@@ -137,7 +135,7 @@ async function library() {
       retry.textContent = 'Retry sharing';
       retry.addEventListener('click', () => {
         void busy(retry, async () => {
-          const result = await send('CONTRIBUTE', { id: record.contentHash });
+          const result = await send('CONTRIBUTE', { id: record.id });
           status(
             result.warning ||
               result.shareError ||
@@ -154,7 +152,7 @@ async function library() {
       discard.textContent = 'Cancel sharing';
       discard.addEventListener('click', () =>
         void busy(discard, async () => {
-          await send('DISCARD_SHARE', { id: record.contentHash });
+          await send('DISCARD_SHARE', { id: record.id });
           await library();
           focusLibrary();
           status(
@@ -170,7 +168,7 @@ async function library() {
     remove.setAttribute('aria-label', `Remove ${record.title}`);
     remove.addEventListener('click', () =>
       void busy(remove, async () => {
-        await send('DELETE', { id: record.contentHash, source: record.source });
+        await send('DELETE', { id: record.id, source: record.source });
         await library();
         focusLibrary();
       })
