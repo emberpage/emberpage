@@ -2,7 +2,7 @@
 
 ## Browser mesh
 
-The current packaged extension transferred a **433,865-byte snapshot from this Mac to a GitHub-hosted browser**, with exact size and SHA-256. Both used real offscreen documents, Chrome messaging, production CSP, IndexedDB contribution storage, WebRTC and Bitswap. No desktop node, gateway or pinning account was needed. Evidence: `artifacts/simplification-cycle/pass-27/`.
+The packaged extension from the completed simplification cycle transferred a **433,865-byte snapshot from this Mac to a GitHub-hosted browser**, with exact size and SHA-256. Both used real offscreen documents, Chrome messaging, production CSP, IndexedDB contribution storage, WebRTC and Bitswap. No desktop node, gateway or pinning account was needed. Evidence: `artifacts/simplification-cycle/pass-27/`. This predates the delivery cycle's traffic changes; it is historical evidence, not independent-network qualification of the current source. See [delivery status](DELIVERY.md).
 
 A separate standalone-browser WAN transfer passed in pass 22. Earlier public-relay attempts failed with rejected reservations, full contributor connection capacity or a handshake timeout. Mesh now leaves connection capacity for readers. These successes prove actual transfer, not guaranteed availability: contributors must remain online, browser storage is not permanent, and sustained capacity/hostile networks remain untested.
 

@@ -1,0 +1,102 @@
+diff --git a/dist/src/graph-walker.js b/dist/src/graph-walker.js
+index 97de60efbe47e72322a68f594cd03d53c5739660..699f840edef9da12e35b6f08e1c6260a79234428 100644
+--- a/dist/src/graph-walker.js
++++ b/dist/src/graph-walker.js
+@@ -30,7 +30,6 @@ class AbstractGraphWalker {
+     async *walk(cid, options) {
+         const queue = this.getQueue();
+         const gen = filter(queue.toGenerator(options), (node) => node != null);
+-        let finished = false;
+         const maxDepth = options?.depth ?? Infinity;
+         const job = async (opts) => {
+             const cid = opts.cid;
+@@ -51,14 +50,9 @@ class AbstractGraphWalker {
+                         depth: opts.depth + 1,
+                         path: [...opts.path, linkedCid]
+                     })
+-                        // eslint-disable-next-line no-loop-func
+-                        .catch(err => {
+-                        // only throw if the generator is still yielding results, otherwise
+-                        // it can cause unhandled promise rejections
+-                        if (!finished) {
+-                            gen.throw(err);
+-                        }
+-                    });
++                        // toGenerator forwards queue failures to the consumer; observe the
++                        // job promise without injecting a second detached generator error.
++                        .catch(() => undefined);
+                 }
+             }
+             return {
+@@ -73,18 +67,12 @@ class AbstractGraphWalker {
+             depth: 0,
+             path: [cid]
+         })
+-            .catch(err => {
+-            // only throw if the generator is still yielding results, otherwise it
+-            // can cause unhandled promise rejections
+-            if (!finished) {
+-                gen.throw(err);
+-            }
+-        });
++            // toGenerator forwards queue failures to the consumer.
++            .catch(() => undefined);
+         try {
+             yield* gen;
+         }
+         finally {
+-            finished = true;
+             // abort any in-progress operations
+             queue.abort();
+         }
+diff --git a/src/graph-walker.ts b/src/graph-walker.ts
+index ff5de7dace96ff330c848cede0e4eb72f3c76d54..6707ab448a066a52518a7049dacea61e11b4a407 100644
+--- a/src/graph-walker.ts
++++ b/src/graph-walker.ts
+@@ -53,7 +53,6 @@ abstract class AbstractGraphWalker {
+   async * walk <T = any> (cid: CID, options?: WalkOptions<T>): AsyncGenerator<GraphNode<T>> {
+     const queue = this.getQueue()
+     const gen = filter(queue.toGenerator(options), (node) => node != null) as AsyncGenerator<GraphNode<T>>
+-    let finished = false
+     const maxDepth = options?.depth ?? Infinity
+ 
+     const job = async (opts: JobOptions): Promise<GraphNode<T> | undefined> => {
+@@ -77,14 +76,9 @@ abstract class AbstractGraphWalker {
+             depth: opts.depth + 1,
+             path: [...opts.path, linkedCid]
+           })
+-            // eslint-disable-next-line no-loop-func
+-            .catch(err => {
+-              // only throw if the generator is still yielding results, otherwise
+-              // it can cause unhandled promise rejections
+-              if (!finished) {
+-                gen.throw(err)
+-              }
+-            })
++            // toGenerator forwards queue failures to the consumer; observe the
++            // job promise without injecting a second detached generator error.
++            .catch(() => undefined)
+         }
+       }
+ 
+@@ -101,18 +95,12 @@ abstract class AbstractGraphWalker {
+       depth: 0,
+       path: [cid]
+     })
+-      .catch(err => {
+-        // only throw if the generator is still yielding results, otherwise it
+-        // can cause unhandled promise rejections
+-        if (!finished) {
+-          gen.throw(err)
+-        }
+-      })
++      // toGenerator forwards queue failures to the consumer.
++      .catch(() => undefined)
+ 
+     try {
+       yield * gen
+     } finally {
+-      finished = true
+       // abort any in-progress operations
+       queue.abort()
+     }

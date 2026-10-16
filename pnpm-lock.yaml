@@ -163,6 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
+  '@helia/utils@3.0.6': d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739
   helia@7.1.16: 28f095e63afe977a8ecab1e1801b4712c51ee3e425c28f6d193956f10a2fc30e
 
 importers:
@@ -4230,7 +4231,7 @@ snapshots:
     dependencies:
       '@helia/interface': 7.1.2
       '@helia/libp2p': 2.1.5(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
-      '@helia/utils': 3.0.6
+      '@helia/utils': 3.0.6(patch_hash=d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739)
       '@libp2p/interface': 3.3.1
       '@libp2p/logger': 6.2.14
       '@libp2p/peer-collections': 7.0.29
@@ -4356,7 +4357,7 @@ snapshots:
   '@helia/trustless-gateway-client@1.0.7':
     dependencies:
       '@helia/interface': 7.1.2
-      '@helia/utils': 3.0.6
+      '@helia/utils': 3.0.6(patch_hash=d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739)
       '@libp2p/utils': 7.4.2
       '@multiformats/multiaddr': 13.0.3
       '@multiformats/multiaddr-matcher': 3.0.2
@@ -4395,7 +4396,7 @@ snapshots:
       - encoding
       - supports-color
 
-  '@helia/utils@3.0.6':
+  '@helia/utils@3.0.6(patch_hash=d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739)':
     dependencies:
       '@helia/interface': 7.1.2
       '@libp2p/interface': 3.3.1
@@ -6450,7 +6451,7 @@ snapshots:
       '@helia/http': 4.0.8
       '@helia/interface': 7.1.2
       '@helia/libp2p': 2.1.5(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
-      '@helia/utils': 3.0.6
+      '@helia/utils': 3.0.6(patch_hash=d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739)
       '@ipld/dag-cbor': 10.0.2
       '@ipld/dag-json': 11.0.1
       '@ipld/dag-pb': 4.2.0

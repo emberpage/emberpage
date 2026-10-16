@@ -7,6 +7,7 @@ import { createHeliaLight } from 'helia';
 import { unixfs } from '@helia/unixfs';
 import { fixedSize } from 'ipfs-unixfs-importer/chunker';
 import { MemoryDatastore } from 'datastore-core';
+import { MemoryBlockstore } from 'blockstore-core';
 import { IDBDatastore } from 'datastore-idb';
 import { sha256 } from 'multiformats/hashes/sha2';
 import { encodeArticle } from '../src/domain/article.ts';
@@ -469,6 +470,96 @@ await test('native root pins accept repeated explicit contribution and repair in
     assert.equal(await blocks.has(root), false);
     assert.equal(await pins.isPinned(root.toString()), false);
   } finally {await node.stop(); await blocks.close(); await blocks.destroy();}
+});
+
+await test('missing native root and descendant reject once, and restoring exact blocks repairs partial pin ownership', {timeout: 2000}, async () => {
+  for (const missingChild of [false, true]) {
+    const blocks = new MemoryBlockstore();
+    const node = createHeliaLight({blockstore: blocks, datastore: new MemoryDatastore(), routers: []});
+    const bytes = new Uint8Array(missingChild ? 600000 : 3).fill(7);
+    const fs = unixfs(node);
+    const options = {cidVersion: 1 as const, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})};
+    const root = await fs.addBytes(bytes, options);
+    if (missingChild) {
+      for await (const pair of blocks.getAll()) if (pair.cid.code === 0x55) {await blocks.delete(pair.cid); break;}
+    } else await blocks.delete(root);
+    const pins = new SnapshotPins(node.pins);
+    await assert.rejects(pins.pin(root.toString(), new AbortController().signal), /No block brokers/);
+    await assert.rejects(node.pins.get(root), /not found/i);
+    assert.equal((await fs.addBytes(bytes, options)).toString(), root.toString());
+    await pins.pin(root.toString(), new AbortController().signal);
+    await pins.unpin(root.toString());
+    await node.gc();
+    let remaining = 0;
+    for await (const pair of blocks.getAll()) {void pair; remaining++;}
+    assert.equal(remaining, 0);
+  }
+});
+
+await test('synchronous native walker read failure retains its exact error without a detached rejection', {timeout: 2000}, async () => {
+  const failure = new Error('Synchronous fixture block failure');
+  class FailingBlocks extends MemoryBlockstore {
+    override get(): never {throw failure;}
+  }
+  const blocks = new FailingBlocks();
+  const bytes = new Uint8Array([1]);
+  const root = CID.createV1(0x55, await sha256.digest(bytes));
+  await blocks.put(root, bytes);
+  const node = createHeliaLight({blockstore: blocks, datastore: new MemoryDatastore(), routers: []});
+  await assert.rejects(async () => {for await (const cid of node.pins.add(root)) void cid;}, error => error === failure);
+});
+
+await test('aborting a native walker blocked on a read rejects cleanly and a later pin remains usable', {timeout: 2000}, async () => {
+  const {promise: entered, resolve: enter} = Promise.withResolvers<void>();
+  let blocking = true;
+  class BlockingBlocks extends MemoryBlockstore {
+    override async *get(...args: Parameters<MemoryBlockstore['get']>) {
+      if (blocking) {
+        enter();
+        const signal = args[1]?.signal;
+        if (!signal) throw new Error('Missing native walker signal');
+        await new Promise<void>((_resolve, reject) => {
+          signal.throwIfAborted();
+          signal.addEventListener('abort', () => reject(new Error('Fixture read aborted')), {once: true});
+        });
+      }
+      yield* super.get(...args);
+    }
+  }
+  const blocks = new BlockingBlocks();
+  const bytes = new Uint8Array([1]);
+  const root = CID.createV1(0x55, await sha256.digest(bytes));
+  await blocks.put(root, bytes);
+  const node = createHeliaLight({blockstore: blocks, datastore: new MemoryDatastore(), routers: []});
+  const controller = new AbortController();
+  const rejected = assert.rejects(async () => {for await (const cid of node.pins.add(root, {signal: controller.signal})) void cid;}, /abort/i);
+  await entered;
+  controller.abort();
+  await rejected;
+  blocking = false;
+  const pins = new SnapshotPins(node.pins);
+  await pins.pin(root.toString(), new AbortController().signal);
+  await pins.unpin(root.toString());
+  await node.gc();
+  assert.equal(await blocks.has(root), false);
+});
+
+await test('early native pin iterator return has no detached error and its partial marks remain recoverable', {timeout: 2000}, async () => {
+  const blocks = new MemoryBlockstore();
+  const node = createHeliaLight({blockstore: blocks, datastore: new MemoryDatastore(), routers: []});
+  const root = await unixfs(node).addBytes(new Uint8Array(600000).fill(7), {
+    cidVersion: 1, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})
+  });
+  const partial = node.pins.add(root);
+  assert.equal((await partial.next()).done, false);
+  await partial.return();
+  const pins = new SnapshotPins(node.pins);
+  await pins.pin(root.toString(), new AbortController().signal);
+  await pins.unpin(root.toString());
+  await node.gc();
+  let remaining = 0;
+  for await (const pair of blocks.getAll()) {void pair; remaining++;}
+  assert.equal(remaining, 0);
 });
 await test('canceled pin holds the mutation guard until native pin writes settle', async () => {
   const f = fixture();

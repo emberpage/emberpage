@@ -111,7 +111,7 @@
       "id": "recovery",
       "title": "Cancellation and quota recovery",
       "weight": 5,
-      "implemented": true,
+      "implemented": false,
       "source": "src/transport/ipfs.ts:274",
       "acceptance": "Failed/canceled import, pin, listing and deletion retain recoverable ownership without stranded blocks or loss of shared leaves."
     },

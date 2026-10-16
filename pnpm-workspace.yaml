@@ -1,4 +1,5 @@
 allowBuilds:
   esbuild: true
 patchedDependencies:
+  '@helia/utils@3.0.6': patches/@helia__utils@3.0.6.patch
   helia@7.1.16: patches/helia@7.1.16.patch

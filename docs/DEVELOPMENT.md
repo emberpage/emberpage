@@ -38,4 +38,6 @@ Run `pnpm status` for implemented coverage and current-source verified readiness
 
 The pinned Helia version has a small pnpm patch for pin-owner removal and repeated DAG references. Keep `patches/helia@7.1.16.patch`, the workspace patch registration and lockfile together. Native shared-block lifecycle tests protect retained snapshots during removal and garbage collection; remove the patch only when an upstream version passes those tests.
 
+The transitive `@helia/utils@3.0.6` patch removes duplicate graph-walker error injection from both TypeScript source and distributed JavaScript. The queue generator remains the error owner; job rejections stay observed. Keep its patch, workspace registration and lockfile together until an upstream version passes the native missing-root, missing-descendant, synchronous-failure, cancellation and partial-iterator guards. This correction does not establish cleanup of permanently missing DAG blocks.
+
 CI also runs extension, image, dashboard, and test-drive smoke scripts with disposable fixtures. Evidence stays in ignored `artifacts/`; experiments stay outside active source. Read `AGENTS.md` and Effect’s complete installed guide before editing Effect code. [PROTOCOL.md](PROTOCOL.md) defines formats and limits; [VERIFICATION.md](VERIFICATION.md) distinguishes fixtures from real network evidence.
