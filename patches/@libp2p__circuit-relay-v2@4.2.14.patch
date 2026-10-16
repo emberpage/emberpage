@@ -1,0 +1,49 @@
+diff --git a/dist/src/transport/reservation-store.js b/dist/src/transport/reservation-store.js
+index 7a4e5ba815e8cdc45235d3d23e9ad0a4dc3792bc..44f83b10650ed4eafb535687aa6c212b52e61f9d 100644
+--- a/dist/src/transport/reservation-store.js
++++ b/dist/src/transport/reservation-store.js
+@@ -119,14 +119,15 @@ export class ReservationStore extends TypedEventEmitter {
+             this.log.trace('not trying to use self as relay');
+             throw new ListenError('Cannot use self as relay');
+         }
+-        if (this.reserveQueue.size > this.maxReservationQueueLength) {
+-            throw new RelayQueueFullError('The reservation queue is full');
+-        }
+         const existingJob = this.reserveQueue.find(peerId);
+         if (existingJob != null) {
+             this.log.trace('potential relay peer %p is already in the reservation queue', peerId);
+             return existingJob.join();
+         }
++        if (this.reserveQueue.size >= this.maxReservationQueueLength) {
++            throw new RelayQueueFullError('The reservation queue is full');
++        }
++
+         if (this.relayFilter.has(peerId.toMultihash().bytes)) {
+             throw new ListenError('The relay was previously invalid');
+         }
+diff --git a/src/transport/reservation-store.ts b/src/transport/reservation-store.ts
+index f8b08a201d87ae60007660aafd577788638c0515..9a55fdd55d477a0da189541e7b6e14e76c73f708 100644
+--- a/src/transport/reservation-store.ts
++++ b/src/transport/reservation-store.ts
+@@ -196,10 +196,6 @@ export class ReservationStore extends TypedEventEmitter<ReservationStoreEvents>
+       throw new ListenError('Cannot use self as relay')
+     }
+ 
+-    if (this.reserveQueue.size > this.maxReservationQueueLength) {
+-      throw new RelayQueueFullError('The reservation queue is full')
+-    }
+-
+     const existingJob = this.reserveQueue.find(peerId)
+ 
+     if (existingJob != null) {
+@@ -207,6 +203,10 @@ export class ReservationStore extends TypedEventEmitter<ReservationStoreEvents>
+       return existingJob.join()
+     }
+ 
++    if (this.reserveQueue.size >= this.maxReservationQueueLength) {
++      throw new RelayQueueFullError('The reservation queue is full')
++    }
++
+     if (this.relayFilter.has(peerId.toMultihash().bytes)) {
+       throw new ListenError('The relay was previously invalid')
+     }

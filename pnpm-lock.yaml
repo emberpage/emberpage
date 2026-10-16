@@ -165,6 +165,7 @@ settings:
 patchedDependencies:
   '@helia/bitswap@4.0.20': 1c1e7e2d6d743dc7d3937e0f9f1bb982283d87e839be33dc582c1876d3301866
   '@helia/utils@3.0.6': d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739
+  '@libp2p/circuit-relay-v2@4.2.14': eba576f863ba7aef51c585d805f6b09e8be675f534e8dba4396f2a5081f0e9a2
   helia@7.1.16: 28f095e63afe977a8ecab1e1801b4712c51ee3e425c28f6d193956f10a2fc30e
 
 importers:
@@ -188,7 +189,7 @@ importers:
         version: 12.0.33
       '@libp2p/circuit-relay-v2':
         specifier: 4.2.14
-        version: 4.2.14
+        version: 4.2.14(patch_hash=eba576f863ba7aef51c585d805f6b09e8be675f534e8dba4396f2a5081f0e9a2)
       '@libp2p/identify':
         specifier: 4.1.15
         version: 4.1.15
@@ -4324,7 +4325,7 @@ snapshots:
       '@ipshipyard/libp2p-auto-tls': 2.0.2(supports-color@7.2.0)
       '@libp2p/autonat': 3.0.29
       '@libp2p/bootstrap': 12.0.33
-      '@libp2p/circuit-relay-v2': 4.2.14
+      '@libp2p/circuit-relay-v2': 4.2.14(patch_hash=eba576f863ba7aef51c585d805f6b09e8be675f534e8dba4396f2a5081f0e9a2)
       '@libp2p/config': 1.1.38
       '@libp2p/dcutr': 3.0.29
       '@libp2p/http': 2.0.6
@@ -4551,7 +4552,7 @@ snapshots:
       '@multiformats/multiaddr-matcher': 3.0.2
       main-event: 1.0.5
 
-  '@libp2p/circuit-relay-v2@4.2.14':
+  '@libp2p/circuit-relay-v2@4.2.14(patch_hash=eba576f863ba7aef51c585d805f6b09e8be675f534e8dba4396f2a5081f0e9a2)':
     dependencies:
       '@libp2p/crypto': 5.1.24
       '@libp2p/interface': 3.3.1

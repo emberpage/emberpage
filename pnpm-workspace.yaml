@@ -3,4 +3,5 @@ allowBuilds:
 patchedDependencies:
   '@helia/bitswap@4.0.20': patches/@helia__bitswap@4.0.20.patch
   '@helia/utils@3.0.6': patches/@helia__utils@3.0.6.patch
+  '@libp2p/circuit-relay-v2@4.2.14': patches/@libp2p__circuit-relay-v2@4.2.14.patch
   helia@7.1.16: patches/helia@7.1.16.patch
