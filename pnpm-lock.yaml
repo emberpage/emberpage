@@ -163,7 +163,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  '@helia/bitswap@4.0.20': 2aa7247e7ca796bbe8fe28feb4d2c0ccc4f5e73cfab87bf882c5b7ce15ec3950
+  '@helia/bitswap@4.0.20': 1c1e7e2d6d743dc7d3937e0f9f1bb982283d87e839be33dc582c1876d3301866
   '@helia/utils@3.0.6': d5d82b478c66d01f4b204cb2c059fddc0db3ea583bceb9b61ba4f0bbdf9d7739
   helia@7.1.16: 28f095e63afe977a8ecab1e1801b4712c51ee3e425c28f6d193956f10a2fc30e
 
@@ -173,7 +173,7 @@ importers:
     dependencies:
       '@helia/bitswap':
         specifier: 4.0.20
-        version: 4.0.20(patch_hash=2aa7247e7ca796bbe8fe28feb4d2c0ccc4f5e73cfab87bf882c5b7ce15ec3950)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
+        version: 4.0.20(patch_hash=1c1e7e2d6d743dc7d3937e0f9f1bb982283d87e839be33dc582c1876d3301866)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
       '@helia/delegated-routing-client':
         specifier: ^1.0.7
         version: 1.0.7
@@ -4228,7 +4228,7 @@ snapshots:
     optionalDependencies:
       '@noble/hashes': 2.0.1
 
-  '@helia/bitswap@4.0.20(patch_hash=2aa7247e7ca796bbe8fe28feb4d2c0ccc4f5e73cfab87bf882c5b7ce15ec3950)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)':
+  '@helia/bitswap@4.0.20(patch_hash=1c1e7e2d6d743dc7d3937e0f9f1bb982283d87e839be33dc582c1876d3301866)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)':
     dependencies:
       '@helia/interface': 7.1.2
       '@helia/libp2p': 2.1.5(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
@@ -6448,7 +6448,7 @@ snapshots:
 
   helia@7.1.16(patch_hash=28f095e63afe977a8ecab1e1801b4712c51ee3e425c28f6d193956f10a2fc30e)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0):
     dependencies:
-      '@helia/bitswap': 4.0.20(patch_hash=2aa7247e7ca796bbe8fe28feb4d2c0ccc4f5e73cfab87bf882c5b7ce15ec3950)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
+      '@helia/bitswap': 4.0.20(patch_hash=1c1e7e2d6d743dc7d3937e0f9f1bb982283d87e839be33dc582c1876d3301866)(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
       '@helia/http': 4.0.8
       '@helia/interface': 7.1.2
       '@helia/libp2p': 2.1.5(react-native@0.87.1(@babel/core@7.29.7(supports-color@7.2.0))(react@19.3.0)(supports-color@7.2.0))(supports-color@7.2.0)
