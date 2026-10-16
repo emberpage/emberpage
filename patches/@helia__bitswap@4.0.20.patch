@@ -2,60 +2,46 @@ diff --git a/dist/src/index.d.ts b/dist/src/index.d.ts
 index 5c8e5777b079ccf02942d736cee74ec4ed5d6d5f..522e7d22bbea54d39925c6928036429ee78f76a9 100644
 --- a/dist/src/index.d.ts
 +++ b/dist/src/index.d.ts
-@@ -68,6 +68,9 @@ export interface BitswapComponents {
-     metrics?: Metrics;
- }
- export interface BitswapOptions {
+@@ -70,0 +71,3 @@ export interface BitswapComponents {
 +  /** Optionally schedules the synchronous send of each encoded data-bearing frame. */
 +  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
 +
-     /**
-      * This is the maximum number of concurrent inbound bitswap streams that are
-      * allowed
 diff --git a/dist/src/network.d.ts b/dist/src/network.d.ts
-index 6e8589b4857b2b7f7a06916ecb6724ba115e658e..18e58cb68f237fe3810320bee2697391a54635cd 100644
+index 6e8589b4857b2b7f7a06916ecb6724ba115e658e..74c8e7130f49b5ffa2f9f5fecfa52cf9a97b4e7d 100644
 --- a/dist/src/network.d.ts
 +++ b/dist/src/network.d.ts
-@@ -34,6 +34,7 @@ export type BitswapNetworkWantProgressEvents = ProgressEvent<'bitswap:send-wantl
- }> | ProgressEvent<'bitswap:find-providers', CID> | ProgressEvent<'bitswap:found-provider', BitswapProvider> | BitswapNetworkProgressEvents | RoutingFindProvidersProgressEvents | BlockBrokerGetBlockProgressEvents;
- export type BitswapNetworkNotifyProgressEvents = BitswapNetworkProgressEvents | ProgressEvent<'bitswap:send-block', PeerId>;
- export interface NetworkInit {
+@@ -36,0 +37 @@ export type BitswapNetworkWantProgressEvents = ProgressEvent<'bitswap:send-wantl
 +    sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>;
-     maxInboundStreams?: number;
-     maxOutboundStreams?: number;
-     messageReceiveTimeout?: number;
-@@ -79,6 +80,7 @@ export declare class Network extends TypedEventEmitter<NetworkEvents> {
-     private readonly runOnLimitedConnections;
-     private readonly maxOutgoingMessageSize;
-     private readonly maxIncomingMessageSize;
+@@ -81,0 +83 @@ export declare class Network extends TypedEventEmitter<NetworkEvents> {
 +    private readonly sendFrame;
-     constructor(components: NetworkComponents, init?: NetworkInit);
-     start(): Promise<void>;
-     stop(): Promise<void>;
+@@ -84,0 +87 @@ export declare class Network extends TypedEventEmitter<NetworkEvents> {
++    private abortMessages;
 diff --git a/dist/src/network.js b/dist/src/network.js
-index e9b533bb6f40df22b4510fab35f5ebc586c10caf..1044fa556be829b16b19fd8cf8c90b5c031e6707 100644
+index e9b533bb6f40df22b4510fab35f5ebc586c10caf..d19427d2584744045b64f28de0d39e75fc006107 100644
 --- a/dist/src/network.js
 +++ b/dist/src/network.js
-@@ -42,6 +42,7 @@ export class Network extends TypedEventEmitter {
-     runOnLimitedConnections;
-     maxOutgoingMessageSize;
-     maxIncomingMessageSize;
+@@ -44,0 +45 @@ export class Network extends TypedEventEmitter {
 +    sendFrame;
-     constructor(components, init = {}) {
-         super();
-         this.log = components.logger.forComponent('helia:bitswap:network');
-@@ -50,6 +51,7 @@ export class Network extends TypedEventEmitter {
-         this.protocols = init.protocols ?? [BITSWAP_120];
-         this.registrarIds = [];
-         this.running = false;
+@@ -52,0 +54 @@ export class Network extends TypedEventEmitter {
 +        this.sendFrame = init.sendFrame;
-         // bind event listeners
-         this._onStream = this._onStream.bind(this);
-         this.maxInboundStreams = init.maxInboundStreams ?? DEFAULT_MAX_INBOUND_STREAMS;
-@@ -253,7 +255,15 @@ export class Network extends TypedEventEmitter {
-             await stream.closeRead(options);
-             try {
-                 for (const buf of splitMessage(message, this.maxOutgoingMessageSize)) {
+@@ -92,0 +95 @@ export class Network extends TypedEventEmitter {
++                this.abortMessages(peerId);
+@@ -110,0 +114 @@ export class Network extends TypedEventEmitter {
++        this.abortMessages();
+@@ -120,0 +125,12 @@ export class Network extends TypedEventEmitter {
++    abortMessages(peerId) {
++        const error = new Error(peerId == null ? 'Bitswap stopped' : 'Bitswap peer disconnected');
++        for (const job of [...this.sendQueue.queue]) {
++            if (peerId != null && !peerId.equals(job.options.peerId)) {
++                continue;
++            }
++            job.abort(error);
++            if (job.status === 'queued') {
++                job.cleanup();
++            }
++        }
++    }
+@@ -256 +272,9 @@ export class Network extends TypedEventEmitter {
 -                    if (!stream.send(lp.encode.single(buf))) {
 +                    const send = () => {
 +                        options.signal?.throwIfAborted();
@@ -66,81 +52,57 @@ index e9b533bb6f40df22b4510fab35f5ebc586c10caf..1044fa556be829b16b19fd8cf8c90b5c
 +                        ? await this.sendFrame(buf.byteLength, send, options)
 +                        : send();
 +                    if (!writable) {
-                         await stream.onDrain(options);
-                     }
-                 }
 diff --git a/dist/src/peer-want-lists/index.js b/dist/src/peer-want-lists/index.js
 index d097af5613f8883c083508a1202a7aa2bdd042ca..79255a1346b42ecfecf4fac84501778bdc602026 100644
 --- a/dist/src/peer-want-lists/index.js
 +++ b/dist/src/peer-want-lists/index.js
-@@ -103,6 +103,7 @@ export class PeerWantLists {
-         await Promise.all(ledgers.map(async (ledger) => ledger.queueSendOperation(undefined, options)));
-     }
-     peerDisconnected(peerId) {
+@@ -105,0 +106 @@ export class PeerWantLists {
 +        this.ledgerMap.get(peerId)?.stop();
-         this.ledgerMap.delete(peerId);
-     }
- }
 diff --git a/dist/src/utils/split-message.js b/dist/src/utils/split-message.js
 index 1dbf9332111092f7789a5e60a15a1c6ef10954d6..861effc4294a506c96959bcf24cc877e56b1375c 100644
 --- a/dist/src/utils/split-message.js
 +++ b/dist/src/utils/split-message.js
-@@ -49,6 +49,9 @@ export function* splitMessage(message, maxSize) {
-         size = newSize;
-         const haveMoreWantlistEntries = hasMore;
-         doneSending = !haveMoreBlocks && !haveMorePresences && !haveMoreWantlistEntries;
+@@ -51,0 +52,3 @@ export function* splitMessage(message, maxSize) {
 +        if (!doneSending && subMessage.blocks.length === 0 && subMessage.blockPresences.length === 0 && subMessage.wantlist.entries.length === 0) {
 +            throw new BlockTooLargeError('Cannot send item within the configured max message size');
 +        }
-         // if we're sending multiple messages this is no longer the full wantlist
-         if (!doneSending) {
-             subMessage.wantlist.full = false;
 diff --git a/src/index.ts b/src/index.ts
 index 815c8fbd37c906859c0de0fce74f25462f187835..657c0899bb3d814045329a4eaf8621fb15e34c71 100644
 --- a/src/index.ts
 +++ b/src/index.ts
-@@ -89,6 +89,9 @@ export interface BitswapComponents {
- }
- 
- export interface BitswapOptions {
+@@ -91,0 +92,3 @@ export interface BitswapComponents {
 +  /** Optionally schedules the synchronous send of each encoded data-bearing frame. */
 +  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
 +
-   /**
-    * This is the maximum number of concurrent inbound bitswap streams that are
-    * allowed
 diff --git a/src/network.ts b/src/network.ts
-index a29fe9f39dc6f08fb03591a81566d7d5bc506037..a868437e06f2936cf1251687762ef37f006e9cd5 100644
+index a29fe9f39dc6f08fb03591a81566d7d5bc506037..5afb620cb5a7d69a4e8f1b1c00d6304cc08f1ed2 100644
 --- a/src/network.ts
 +++ b/src/network.ts
-@@ -67,6 +67,7 @@ export type BitswapNetworkNotifyProgressEvents =
-   ProgressEvent<'bitswap:send-block', PeerId>
- 
- export interface NetworkInit {
+@@ -69,0 +70 @@ export type BitswapNetworkNotifyProgressEvents =
 +  sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
-   maxInboundStreams?: number
-   maxOutboundStreams?: number
-   messageReceiveTimeout?: number
-@@ -136,6 +137,7 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
-   private readonly runOnLimitedConnections: boolean
-   private readonly maxOutgoingMessageSize: number
-   private readonly maxIncomingMessageSize: number
+@@ -138,0 +140 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
 +  private readonly sendFrame?: (bytes: number, send: () => boolean, options: AbortOptions) => Promise<boolean>
- 
-   constructor (components: NetworkComponents, init: NetworkInit = {}) {
-     super()
-@@ -146,6 +148,7 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
-     this.protocols = init.protocols ?? [BITSWAP_120]
-     this.registrarIds = []
-     this.running = false
+@@ -148,0 +151 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
 +    this.sendFrame = init.sendFrame
- 
-     // bind event listeners
-     this._onStream = this._onStream.bind(this)
-@@ -394,7 +397,15 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
- 
-       try {
-         for (const buf of splitMessage(message, this.maxOutgoingMessageSize)) {
+@@ -194,0 +198 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
++        this.abortMessages(peerId)
+@@ -216,0 +221 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
++    this.abortMessages()
+@@ -230,0 +236,13 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
++  private abortMessages (peerId?: PeerId): void {
++    const error = new Error(peerId == null ? 'Bitswap stopped' : 'Bitswap peer disconnected')
++    for (const job of [...this.sendQueue.queue]) {
++      if (peerId != null && !peerId.equals(job.options.peerId)) {
++        continue
++      }
++      job.abort(error)
++      if (job.status === 'queued') {
++        job.cleanup()
++      }
++    }
++  }
++
+@@ -397 +415,9 @@ export class Network extends TypedEventEmitter<NetworkEvents> {
 -          if (!stream.send(lp.encode.single(buf))) {
 +          const send = (): boolean => {
 +            options.signal?.throwIfAborted()
@@ -151,20 +113,17 @@ index a29fe9f39dc6f08fb03591a81566d7d5bc506037..a868437e06f2936cf1251687762ef37f
 +            ? await this.sendFrame(buf.byteLength, send, options)
 +            : send()
 +          if (!writable) {
-             await stream.onDrain(options)
-           }
-         }
 diff --git a/src/peer-want-lists/index.ts b/src/peer-want-lists/index.ts
 index 8310c70a7c6522bd493db759bce20f0bb71ae3fa..2ef9ee15d20324f2f9ab90f4084de9a31a6f06c2 100644
 --- a/src/peer-want-lists/index.ts
 +++ b/src/peer-want-lists/index.ts
-@@ -161,0 +162 @@
+@@ -161,0 +162 @@ export class PeerWantLists implements Startable {
 +    this.ledgerMap.get(peerId)?.stop()
 diff --git a/src/utils/split-message.ts b/src/utils/split-message.ts
 index 2ececf6ef0dc9d0a458dcd23cb55f4b14164a418..b4c0e053d978b1a4ee34b3cb10fb4387332faeba 100644
 --- a/src/utils/split-message.ts
 +++ b/src/utils/split-message.ts
-@@ -65,0 +66,4 @@
+@@ -65,0 +66,4 @@ export function * splitMessage (message: QueuedBitswapMessage, maxSize: number):
 +    if (!doneSending && subMessage.blocks.length === 0 && subMessage.blockPresences.length === 0 && subMessage.wantlist.entries.length === 0) {
 +      throw new BlockTooLargeError('Cannot send item within the configured max message size')
 +    }
