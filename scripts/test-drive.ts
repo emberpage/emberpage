@@ -1277,6 +1277,7 @@ if (process.env.RUN_TEST_DRIVES !== '1') {
     popup = await browser().newPage();
     await popup.goto(`${base}/popup.html`);
     await popup.locator('#app').waitFor({state: 'visible'});
+    await popup.locator('#selected-contribution:enabled').waitFor({state: 'attached'});
     const upgraded = await successful('LIBRARY');
     assert.equal(upgraded.length, 2);
     assert.deepEqual(new Set(upgraded.map(row => row.id)), new Set([earlier.blobHash, later.blobHash]));

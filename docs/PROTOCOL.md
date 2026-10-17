@@ -1,6 +1,6 @@
 # Protocol and limits
 
-IPFS stores article files. Nostr carries signed listings and votes. The extension searches the current URL; the separate aggregator indexes metadata across URLs. No Blossom, local RPC, desktop app, pinning account, automatic sharing, or external pinning service is used. Real network evidence is recorded separately in [VERIFICATION.md](VERIFICATION.md).
+IPFS stores article files. Nostr carries signed listings and votes. The extension searches the current URL; the separate aggregator indexes metadata across URLs. Browser sharing requires no Blossom service, local RPC, desktop app or pinning account. Initial private captures are not published automatically; automatic contribution of selected public copies requires the global opt-in, and optional user-configured standard pinning is separate from browser contribution. Real network evidence is recorded separately in [VERIFICATION.md](VERIFICATION.md).
 
 ## Files and identity
 
