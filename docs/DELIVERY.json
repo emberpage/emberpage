@@ -23,7 +23,7 @@
       "id": "snapshot-identity",
       "title": "Exact snapshot identity",
       "weight": 5,
-      "implemented": true,
+      "implemented": false,
       "source": "src/domain/article.ts:87",
       "acceptance": "Download, mirror and optional pinning preserve exact bytes/CID; URL grouping does not conflate revisions."
     },
