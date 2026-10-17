@@ -4,12 +4,17 @@ import { Effect, Schema } from 'effect';
 import { BrowserMeshClient } from '../src/platform/mesh.ts';
 import { encodeArticle, decodeArticle } from '../src/domain/article.ts';
 import { meshRoutes } from './mesh-fixture.ts';
+import { CID } from 'multiformats/cid';
+import { sha256 } from 'multiformats/hashes/sha2';
+import { encodeSnapshotDag } from '../src/domain/dag.ts';
 import { MAX_IPFS_DAG_OVERHEAD } from '../src/domain/cid.ts';
 
 await test('mesh IPC preserves exact file bytes and reserves reader budgets before sending', async () => {
   const encoded = await encodeArticle({url: 'https://example.org/mesh-client', title: 'Fixture', byline: '',
     capturedAt: Date.now(), content: '<p>A private local fixture.</p>'});
   const copy = await decodeArticle(Uint8Array.from([0xef, 0xbb, 0xbf, ...encoded.bytes]));
+  const cid = CID.createV1(0x55, await sha256.digest(copy.bytes)).toString();
+  const dag = [{cid, bytes: copy.bytes}];
   const requests: unknown[] = [];
   let badReply = false;
   const runtime = {
@@ -20,23 +25,26 @@ await test('mesh IPC preserves exact file bytes and reserves reader budgets befo
       const command = Schema.decodeUnknownSync(Schema.Struct({action: Schema.String}))(input);
       if (badReply) return Promise.resolve({ok: false, error: 'Offline fixture'});
       return Promise.resolve({ok: true, data: command.action === 'READ'
-        ? new TextDecoder('utf-8', {ignoreBOM: true}).decode(copy.bytes) : true});
+        ? {file: new TextDecoder('utf-8', {ignoreBOM: true}).decode(copy.bytes), knownCid: cid, dag: encodeSnapshotDag(dag)} : command.action === 'PIN' ? {cid, uri: `ipfs://${cid}`, size: copy.size, routes: meshRoutes()} : true});
     },
   };
   Object.defineProperty(globalThis, 'chrome', {value: {runtime}, configurable: true});
   const mesh = new BrowserMeshClient();
   const listing = {...copy.article, id: 'fixture', pubkey: 'a'.repeat(64), createdAt: Date.now(),
     contentHash: copy.contentHash, urlHash: copy.urlHash, blobHash: copy.blobHash, size: copy.size,
-    cid: 'fixture', routes: meshRoutes()};
+    cid, routes: meshRoutes()};
   const budget = {remainingBytes: copy.size + MAX_IPFS_DAG_OVERHEAD};
   const read = await Effect.runPromise(mesh.readEffect(listing, {budget}));
   assert.deepEqual(read.bytes, copy.bytes);
+  assert.equal(read.knownCid, cid); assert.deepEqual(read.dag, dag);
   assert.equal(budget.remainingBytes, 0);
   await assert.rejects(Effect.runPromise(mesh.readEffect(listing, {budget})), /download limit/);
   assert.equal(requests.length, 1);
+  await Effect.runPromise(mesh.mirrorEffect(read));
+  assert.deepEqual(Schema.decodeUnknownSync(Schema.Struct({knownCid: Schema.String}))(requests[1]), {knownCid: cid});
   badReply = true;
   await assert.rejects(Effect.runPromise(mesh.pauseEffect()), /Offline fixture/);
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
 });
 
 await test('interrupting a mesh request cancels the corresponding offscreen operation', async () => {

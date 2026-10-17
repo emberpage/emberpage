@@ -94,6 +94,7 @@ export class IpfsReservations {
               (record) => record.blobHash === blobHash
             );
             if (existing?.disabled) throw new Error('Contribution is off for this file. Explicitly enable it before sharing.');
+            if (existing?.cid && cid && existing.cid !== cid) throw new Error('Conflicting original snapshot CID.');
             if (existing && existing.size !== size)
               throw new Error('Conflicting IPFS reservation.');
             created = !existing;

@@ -167,7 +167,7 @@ export async function filterCandidates(
       }
       accepted.set(decoded.contentHash, {
         ...decoded,
-        ...(supplied.knownCid && isSnapshotCid(supplied.knownCid) ? {knownCid: supplied.knownCid} : {}),
+        ...(supplied.knownCid && isSnapshotCid(supplied.knownCid) ? {knownCid: supplied.knownCid, ...(supplied.dag ? {dag: supplied.dag} : {})} : {}),
         ...(Predicate.isString(supplied.id) ? {id: supplied.id} : {}),
         listedAt: supplied.listedAt,
         article: {

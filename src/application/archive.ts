@@ -210,6 +210,7 @@ export class ArticleArchive {
         ShareResult,
         Error
       > {
+        copy = yield* this.#ownedCopy(copy);
         if (automaticEpoch !== undefined) yield* this.#allowAutomatic(copy, automaticEpoch);
         if (automaticEpoch === undefined && (yield* io(() => this.#contributions.disabled(copy.blobHash))))
           yield* this.#discardShareEffect(copy);
@@ -353,8 +354,14 @@ export class ArticleArchive {
       else snapshots.set(copy.blobHash, copy);
     }
     const accepted = (yield* Effect.forEach([...snapshots.values()],
-      copy => io(() => this.#copies.saveRecord(copy, {shared:true})).pipe(
-        Effect.map(saved => ({...copy, id: saved.id})), Effect.catch(() => Effect.succeed(null))),
+      copy => Effect.gen({self: this}, function*() {
+        const previous = yield* io(() => this.#copies.getRecord(copy.blobHash));
+        const owned = yield* this.#ownedCopy(previous ?? copy);
+        const selected = owned.knownCid ? {...copy, knownCid: owned.knownCid,
+          dag: owned.dag ?? (copy.knownCid === owned.knownCid ? copy.dag : undefined)} : copy;
+        const saved = yield* io(() => this.#copies.saveRecord(selected, {shared:true}));
+        return {...copy, id: saved.id, knownCid: saved.knownCid, dag: saved.dag};
+      }).pipe(Effect.catch(() => Effect.succeed(null))),
       {concurrency:2})).filter(copy => copy !== null);
     let warning = directoryWarning;
     if (accepted.length) {
@@ -449,6 +456,16 @@ export class ArticleArchive {
       return yield* this.#entriesEffect(yield* this.#eligible(copies));
     },
   );
+  readonly #ownedCopy = Effect.fn("ArticleArchive.snapshotOwner")(function*(this: ArticleArchive, copy: ArticleCopy) {
+    const pending = yield* io(() => this.#receipts.get(copy.contentHash));
+    const receiptCid = pending?.blobHash === copy.blobHash && pending.size === copy.size &&
+      (pending.copyId ?? pending.blobHash) === (copy.id ?? copy.blobHash) ? pending.cid : undefined;
+    const retained = (yield* io(() => this.#contributions.list())).find(row => row.blobHash === copy.blobHash && row.size === copy.size);
+    const roots = [copy.knownCid, receiptCid, retained?.cid].filter((cid): cid is string => cid !== undefined);
+    if (roots.some(cid => !isSnapshotCid(cid)) || new Set(roots).size > 1)
+      return yield* rejected("The saved snapshot CID conflicts with an unfinished or retained contribution. Stop that contribution or finish its pending share before changing this file.");
+    return roots[0] ? {...copy, knownCid: roots[0]} : copy;
+  });
   readonly #summaryEffect = Effect.fn("ArticleArchive.selectCopy")(function* (this: ArticleArchive, id: string) {
     const summaries = yield* io(() => this.#copies.listSummaries());
     const exact = summaries.find(copy => copy.id === id);
@@ -471,7 +488,7 @@ export class ArticleArchive {
     return record;
   });
   readonly pinningTargetEffect = Effect.fn("ArticleArchive.pinningTarget")(function*(this: ArticleArchive, id: string) {
-    const copy = yield* this.recordEffect(id);
+    const copy = yield* this.#ownedCopy(yield* this.recordEffect(id));
     const pending = yield* io(() => this.#receipts.get(copy.contentHash));
     const retained = (yield* io(() => this.#contributions.list())).find(row => row.blobHash === copy.blobHash && row.size === copy.size);
     const receiptCid = pending?.blobHash === copy.blobHash && pending.size === copy.size &&

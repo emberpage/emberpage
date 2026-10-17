@@ -108,16 +108,18 @@ await test("ranking uses newest signed-key choice, independent caps and earliest
   });
 });
 
-await test("rolling scheduler is explicitly started, never overlaps and stops cleanly", async (t) => {
+await test("rolling scheduler is explicitly started, never overlaps and stops cleanly", {timeout: 5000}, async (t) => {
   const store = new AggregatorStore();
   t.after(() => store.close());
   let runs=0;
   const {promise:gate,resolve:release}=Promise.withResolvers<void>();
   const {promise:ready,resolve:started}=Promise.withResolvers<void>();
+  const {promise:secondRun,resolve:ranAgain}=Promise.withResolvers<void>();
   const directory = {
     async queryListings() {
       runs++;
       started();
+      if (runs === 2) ranAgain();
       if (runs === 1) await gate;
       return queryResult([]);
     },
@@ -134,7 +136,7 @@ await test("rolling scheduler is explicitly started, never overlaps and stops cl
   assert.equal(runs, 1);
   await assert.rejects(indexer.refresh(), (error:unknown) => Predicate.isObject(error) && error.status === 409);
   release();
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await secondRun;
   await indexer.stopScheduler();
   const stopped = runs;
   await new Promise((resolve) => setTimeout(resolve, 40));

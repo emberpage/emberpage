@@ -23,9 +23,10 @@ import { Key, type Datastore } from 'interface-datastore';
 import { CID } from 'multiformats/cid';
 import { decodeArticle, MAX_ARTICLE_BYTES } from '../domain/article.ts';
 import { BoundaryError, IpfsQuotaError } from '../domain/errors.ts';
+import { validateSnapshotDag } from '../domain/dag.ts';
 import { isSnapshotCid, MAX_IPFS_DAG_OVERHEAD } from '../domain/cid.ts';
 import { isSnapshotRoute, PUBLIC_BOOTSTRAP_ROUTES, ReaderRoutes, isPublicPeerAddress } from '../domain/routes.ts';
-import type { ArticleCopy, IpfsMirror, Listing } from '../domain/types.ts';
+import type { ArticleCopy, IpfsMirror, Listing, SnapshotBlock } from '../domain/types.ts';
 
 const io = <A>(operation: (signal: AbortSignal) => PromiseLike<A>) =>
   Effect.tryPromise({try: operation, catch: cause => BoundaryError.from(cause)});
@@ -158,15 +159,19 @@ interface DownloadLimit {
   maximumBytes: number;
   budget?: {remainingBytes: number};
 }
-/** Discard received blocks immediately; they are never available to other peers. */
+/** Capture bounded provenance without making received blocks available to peers. */
 export class ReceivedBlocks extends BlackHoleBlockstore {
+  readonly #blocks = new Map<string, SnapshotBlock>();
+  snapshotBlocks() {return [...this.#blocks.values()];}
   #remaining: number;
   readonly #budget: DownloadLimit['budget'];
   constructor(limit: DownloadLimit) {super(); this.#remaining = limit.maximumBytes; this.#budget = limit.budget;}
   override async put(...args: Parameters<BlackHoleBlockstore['put']>) {
     const [cid, input, options] = args;
+    const chunks: Uint8Array[] = []; let size = 0;
     for await (const bytes of input instanceof Uint8Array ? [input] : input) {
       options?.signal?.throwIfAborted();
+      chunks.push(bytes); size += bytes.length;
       if (bytes.length > this.#remaining) throw new Error('The snapshot exceeds its block download limit.');
       if (this.#budget && bytes.length > this.#budget.remainingBytes) {
         this.#budget.remainingBytes = 0;
@@ -175,11 +180,16 @@ export class ReceivedBlocks extends BlackHoleBlockstore {
       this.#remaining -= bytes.length;
       if (this.#budget) this.#budget.remainingBytes -= bytes.length;
     }
+    const bytes = new Uint8Array(size); let offset = 0;
+    for (const chunk of chunks) {bytes.set(chunk, offset); offset += chunk.length;}
+    this.#blocks.set(cid.toV1().toString(), {cid: cid.toString(), bytes});
     return cid;
   }
 }
 
 interface MeshNode {
+  snapshotBlocks?(): SnapshotBlock[];
+  restore?(blocks: readonly SnapshotBlock[], signal: AbortSignal): Promise<void>;
   add(bytes: Uint8Array, signal: AbortSignal): Promise<string>;
   pin(cid: string, signal: AbortSignal): Promise<void>;
   unpin(cid: string): Promise<void>;
@@ -305,6 +315,8 @@ const createBrowserNode = async (contributing: boolean, offline = false, downloa
   };
   try {await node.start();} catch (error) {await close(); throw error;}
   return {
+    snapshotBlocks: () => blocks instanceof ReceivedBlocks ? blocks.snapshotBlocks() : [],
+    restore: async (dag, signal) => {for (const block of dag) {signal.throwIfAborted(); await blocks.put(CID.parse(block.cid), block.bytes, {signal});}},
     add: async (bytes, signal) => (await fs.addBytes(bytes, {signal, cidVersion: 1, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})})).toString(),
     pin: (cid, signal) => pins.pin(cid, signal),
     unpin: cid => pins.unpin(cid),
@@ -369,16 +381,35 @@ export class BrowserIpfs {
   readonly #mirror = Effect.fn('BrowserIpfs.pinSnapshot')(function*(this: BrowserIpfs, copy: ArticleCopy) {
     const epoch = this.#epoch;
     const canonical = yield* io(() => decodeArticle(copy.bytes, {expected: copy}));
+    if (copy.knownCid !== undefined && !isSnapshotCid(copy.knownCid)) return yield* reject('Invalid saved snapshot CID.');
+    if (copy.dag && !copy.knownCid) return yield* reject('The snapshot graph has no original CID.');
+    const dag = copy.dag ? yield* io(signal => validateSnapshotDag(copy.knownCid ?? '', copy.dag, canonical.bytes, signal)) : undefined;
+    let intendedCid = copy.knownCid ?? '';
+    if (!dag) {
+      const cid = yield* io(async signal => (await unixfs({blockstore: new BlackHoleBlockstore()}).addBytes(canonical.bytes,
+        {signal, cidVersion: 1, rawLeaves: true, chunker: fixedSize({chunkSize: 262144})})).toString());
+      if (copy.knownCid && cid !== copy.knownCid) return yield* reject('The original snapshot layout is unavailable. Download this exact copy again before contributing; your offline copy and original CID are safe.');
+      intendedCid = cid;
+    }
     if (epoch !== this.#epoch || this.#maintenance) return yield* reject('Contribution stopped. Your saved copy is safe.');
     let created = false, importStarted = false;
     let importing: Promise<string> | undefined;
     let pinning: Promise<void> | undefined;
     return yield* Effect.gen({self: this}, function*() {
-      created = yield* Effect.tryPromise({try: () => this.#reservations.reserve(canonical.blobHash, canonical.size),
+      created = yield* Effect.tryPromise({try: () => this.#reservations.reserve(canonical.blobHash, canonical.size, intendedCid),
         catch: cause => cause instanceof IpfsQuotaError ? cause : BoundaryError.from(cause)});
       const node = yield* io(() => this.#contributor());
       importStarted = true;
-      const cid = yield* io(signal => (importing = node.add(canonical.bytes, signal)));
+      const cid = yield* io(signal => (importing = (async () => {
+        if (dag) {
+          if (!node.restore) throw new Error('This mesh adapter cannot restore the original snapshot.');
+          await node.restore(dag, signal); return intendedCid;
+        }
+        const imported = await node.add(canonical.bytes, signal);
+        if (copy.knownCid && imported !== copy.knownCid)
+          throw new Error('The original snapshot layout is unavailable. Download this exact copy again before contributing; your offline copy and original CID are safe.');
+        return imported;
+      })()));
       if (!isSnapshotCid(cid)) return yield* reject('The browser node returned an invalid snapshot CID.');
       yield* io(() => this.#reservations.reserve(canonical.blobHash, canonical.size, cid));
       yield* io(signal => (pinning = node.pin(cid, signal)));
@@ -409,7 +440,11 @@ export class BrowserIpfs {
       return {owner: true, pending};
     });
     if (!pending) return yield* reject('Wait for the current mesh operation to finish.');
-    if (!owner) return yield* Deferred.await(pending);
+    if (!owner) {
+      const result = yield* Deferred.await(pending);
+      if (copy.knownCid && result.cid !== copy.knownCid) return yield* reject('The pending contribution belongs to another snapshot layout.');
+      return result;
+    }
     return yield* this.#mirror(copy).pipe(
       Effect.timeoutOrElse({duration: this.#timeoutMs, orElse: () => reject('Preservation did not finish. Your saved copy is safe; try again.')}),
       Effect.mapError(error => BoundaryError.from(error, 'Could not preserve on IPFS. ' + error.message)),
@@ -448,7 +483,9 @@ export class BrowserIpfs {
       const copy = yield* io(() => decodeArticle(bytes, {expected: listing}));
       for (const field of ['url','title','byline','capturedAt'] as const)
         if (copy.article[field] !== listing[field]) return yield* reject('The article metadata does not match its listing.');
-      return {...copy, knownCid: listing.cid};
+      const captured = node.snapshotBlocks?.();
+      const dag = captured ? yield* io(signal => validateSnapshotDag(listing.cid, captured, bytes, signal)) : undefined;
+      return {...copy, knownCid: listing.cid, ...(dag ? {dag} : {})};
     }).pipe(Effect.timeoutOrElse({duration: this.#timeoutMs, orElse: () => reject('Article download timed out.')})));
   });
   readonly #remove = Effect.fn('BrowserIpfs.removePins')(function*(this: BrowserIpfs, blobHash?: string, disable = false) {

@@ -20,7 +20,7 @@ File and expanded JSON each have a 2 MiB limit. Streaming/decompression stop bef
 | `contentHash` | UTF-8 `JSON.stringify([1,url,title,byline,content])` |
 | `blobHash` | Exact file bytes |
 
-Capture time and optional metadata do not affect content identity. Serialization/compression changes can change blob identity. A CID addresses exact IPFS content; supported snapshot CIDs are SHA-256 CIDv1 raw or DAG-PB. Ratings attach to `(urlHash,contentHash)`, never replication count.
+Capture time and optional metadata do not affect content identity. Serialization/compression changes can change blob identity. Downloaded exact files retain their verified original DAG representation locally; mirrors restore that original root rather than deriving a new layout. Same-byte alternate root advertisements do not replace an existing file’s selected root or contribution ownership. A CID addresses exact IPFS content; supported snapshot CIDs are SHA-256 CIDv1 raw or DAG-PB. Ratings attach to `(urlHash,contentHash)`, never replication count.
 
 ## Browser contribution
 

@@ -6,6 +6,7 @@ import { decodeArticle, MAX_ARTICLE_BYTES } from './domain/article.ts';
 import { BoundaryError, errorMessage } from './domain/errors.ts';
 import { SnapshotRoutes, ReaderRoutes } from './domain/routes.ts';
 import type { Listing } from './domain/types.ts';
+import { decodeSnapshotDag, encodeSnapshotDag, SnapshotDagWire } from './domain/dag.ts';
 import { MAX_IPFS_DAG_OVERHEAD } from './domain/cid.ts';
 
 const ListingFields = Schema.Struct({
@@ -15,7 +16,7 @@ const ListingFields = Schema.Struct({
   size: Schema.Int, cid: Schema.String, routes: SnapshotRoutes,
 });
 const Request = Schema.Union([
-  Schema.Struct({action: Schema.Literal('PIN'), file: Schema.String.check(Schema.isMaxLength(MAX_ARTICLE_BYTES))}),
+  Schema.Struct({action: Schema.Literal('PIN'), file: Schema.String.check(Schema.isMaxLength(MAX_ARTICLE_BYTES)), knownCid: Schema.optionalKey(Schema.String), dag: Schema.optionalKey(SnapshotDagWire)}),
   Schema.Struct({action: Schema.Literal('READ'), listing: ListingFields, routes: Schema.optionalKey(ReaderRoutes)}),
   Schema.Struct({action: Schema.Literal('PAUSE')}),
   Schema.Struct({action: Schema.Literals(['DISABLE', 'ENABLE']), blobHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))}),
@@ -39,13 +40,13 @@ const handle = Effect.fn('Offscreen.mesh')(function* (input: unknown) {
   switch (request.action) {
     case 'PIN': {
       const copy = yield* io(() => decodeArticle(new TextEncoder().encode(request.file)));
-      return yield* mesh.mirrorEffect(copy);
+      return yield* mesh.mirrorEffect({...copy, ...(request.knownCid ? {knownCid: request.knownCid} : {}), ...(request.dag ? {dag: decodeSnapshotDag(request.dag)} : {})});
     }
     case 'READ': {
       const listing: Listing = {...request.listing, routes: [...request.listing.routes]};
       const copy = yield* mesh.readEffect(listing, {budget: {remainingBytes: listing.size + MAX_IPFS_DAG_OVERHEAD},
         ...(request.routes ? {routes: [...request.routes]} : {})});
-      return new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(copy.bytes);
+      return {file: new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(copy.bytes), knownCid: copy.knownCid, dag: encodeSnapshotDag(copy.dag ?? [])};
     }
     case 'PAUSE':
       yield* mesh.pauseEffect();

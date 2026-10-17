@@ -1369,3 +1369,27 @@ await test('provider pin targets preserve selected exact CID and never start a p
   await Effect.runPromise(f.archive.contributeEffect(first.blobHash));
   assert.deepEqual((await Effect.runPromise(f.archive.pinningTargetEffect(first.blobHash))).origins, routes);
 });
+
+await test('rediscovered same-byte root aliases keep the stored graph and all exact owner targets stable', async () => {
+  for (const legacy of [false, true]) {
+    const selected: ArticleCopy[] = [];
+    const f = fixture({pinEffect: copy => Effect.sync(() => {selected.push(copy);return {cid:copy.knownCid ?? cidFor(copy),blobHash:copy.blobHash,size:copy.size,routes};})});
+    const copy=await encodeArticle(article(`Stable original root ${legacy}`)), root=cidFor(copy), dag=[{cid:root,bytes:copy.bytes}];
+    const stored=await f.writer.saveRecord({...copy,...(legacy?{}:{knownCid:root,dag})},{shared:true,pendingShare:true});
+    await f.receipts.put({contentHash:copy.contentHash,copyId:stored.id,blobHash:copy.blobHash,size:copy.size,cid:root,routes,pinned:true});
+    f.retained.set(copy.blobHash,{blobHash:copy.blobHash,size:copy.size});
+    const alias=CID.createV1(0x70,createDigest(0x12,new Uint8Array(32).fill(7))).toString();
+    f.controls.listings=[{...listingFor(copy),cid:alias}];
+    f.controls.files.set(copy.blobHash,{...copy,knownCid:alias});
+    const browsed=await Effect.runPromise(f.archive.browseEffect(copy.article.url));
+    assert.equal(browsed.entries.length,1);
+    const saved=await f.writer.getRecord(copy.blobHash);assert.equal(saved?.knownCid,root);
+    assert.deepEqual(saved?.dag,legacy?undefined:dag);
+    assert.equal((await Effect.runPromise(f.archive.pinningTargetEffect(copy.blobHash))).cid,root);
+    assert.equal((await f.receipts.get(copy.contentHash))?.cid,root);
+    assert.equal((await Effect.runPromise(f.archive.readEffect(copy.blobHash))).copyId,copy.blobHash);
+    await f.receipts.delete(copy.contentHash);
+    await Effect.runPromise(f.archive.contributeEffect(copy.blobHash));
+    assert.equal(selected[0]?.knownCid,root);assert.deepEqual(selected[0]?.dag,legacy?undefined:dag);
+  }
+});

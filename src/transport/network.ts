@@ -97,8 +97,8 @@ export class EmberNetwork {
   ): Effect.fn.Return<PinReceipt, NetworkError> {
     const verified = yield* io(() => decodeArticle(copy.bytes, {expected: copy, now: this.now()}));
     if (intent === "explicit") yield* this.ipfs.enableEffect(verified.blobHash).pipe(Effect.mapError(failure));
-    const mirror = yield* this.ipfs.mirrorEffect(verified).pipe(Effect.mapError(failure));
-    if (!isSnapshotCid(mirror.cid) || !isSnapshotRoutes(mirror.routes) || mirror.size !== verified.size)
+    const mirror = yield* this.ipfs.mirrorEffect({...verified, knownCid: copy.knownCid, dag: copy.dag}).pipe(Effect.mapError(failure));
+    if (!isSnapshotCid(mirror.cid) || !isSnapshotRoutes(mirror.routes) || mirror.size !== verified.size || (copy.knownCid !== undefined && mirror.cid !== copy.knownCid))
       return yield* reject("The IPFS pin receipt does not match this article.");
     return {cid: mirror.cid, routes: [...mirror.routes], blobHash: verified.blobHash, size: verified.size};
   });
@@ -112,7 +112,7 @@ export class EmberNetwork {
     );
     if (
       receipt?.blobHash !== verified.blobHash ||
-      receipt.size !== verified.size ||
+      receipt.size !== verified.size || (copy.knownCid !== undefined && receipt.cid !== copy.knownCid) ||
       !isSnapshotCid(receipt.cid) || !isSnapshotRoutes(receipt.routes)
     )
       return yield* reject(

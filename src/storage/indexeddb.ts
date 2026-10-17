@@ -1,6 +1,7 @@
 import { BoundaryError } from '../domain/errors.ts';
 import { Effect, Schema } from 'effect';
 import { isSnapshotRoutes } from '../domain/routes.ts';
+import { SnapshotDag, snapshotDagBytes, validateSnapshotDag } from '../domain/dag.ts';
 import { isSnapshotCid } from '../domain/cid.ts';
 type ArticleCopy = import('../domain/types.ts').ArticleCopy;
 type SavedCopySummary = import('../domain/types.ts').SavedCopySummary;
@@ -156,8 +157,8 @@ const LegacyArticle = Schema.Struct({
   meshRetained: Schema.optionalKey(Schema.Boolean),
   knownCid: Schema.optionalKey(Schema.String.check(Schema.makeFilter(isSnapshotCid))),
 });
-function archiveBytes({id: _id, ...record}: StoredArticle) {
-  return recordBytes(record);
+function archiveBytes({id: _id, dag, ...record}: StoredArticle) {
+  return recordBytes(record) + (dag ? Schema.is(SnapshotDag)(dag) ? snapshotDagBytes(dag) : recordBytes({dag}) : 0);
 }
 function lru(a: StoredArticle, b: StoredArticle) {
   return (
@@ -362,6 +363,7 @@ export class LocalVault {
       | undefined = {}
   ) {
     if (copy.knownCid !== undefined && !isSnapshotCid(copy.knownCid)) throw new Error('Invalid saved IPFS address.');
+    const dag = copy.dag ? await validateSnapshotDag(copy.knownCid ?? '', copy.dag, copy.bytes) : undefined;
     const decoded: ArticleCopy = await decodeArticle(copy.bytes, {
       expected: copy,
       now: this.now()
@@ -377,10 +379,14 @@ export class LocalVault {
         throw new Error(
           'Remove the contributed copy or finish the pending share before replacing this file.'
         );
+      const previousCid = previous?.knownCid && isSnapshotCid(previous.knownCid) ? previous.knownCid : undefined;
+      const knownCid = previousCid ?? copy.knownCid;
+      const retainedDag = knownCid === copy.knownCid && dag ? dag : previousCid !== undefined && previousCid === knownCid ? previous?.dag : undefined;
       saved = {
         id: copy.blobHash,
-        ...((copy.knownCid ?? previous?.knownCid) ? {knownCid: copy.knownCid ?? previous?.knownCid} : {}),
-        expandedSize: encoder.encode(JSON.stringify(decoded.article)).byteLength,
+        ...(knownCid ? {knownCid} : {}),
+        ...(retainedDag ? {dag: retainedDag} : {}),
+        expandedSize: encoder.encode(JSON.stringify(decoded.article)).byteLength + (retainedDag ? snapshotDagBytes(retainedDag) : 0),
         bytes: decoded.bytes,
         urlHash: decoded.urlHash,
         contentHash: decoded.contentHash,
@@ -437,8 +443,8 @@ export class LocalVault {
     );
     const saved = retained.find(record => record.id === found.id);
     if (!saved) return null;
-    const {knownCid, ...metadata} = saved;
-    return {...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid} : {}), article: decoded.article};
+    const {knownCid, dag, ...metadata} = saved;
+    return {...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid, ...(Schema.is(SnapshotDag)(dag) ? {dag} : {})} : {}), article: decoded.article};
   }
   async #records(rawUrl?: string) {
     const url = rawUrl === undefined ? undefined : normalizeUrl(rawUrl);
@@ -456,8 +462,8 @@ export class LocalVault {
     for (const record of await this.#records(rawUrl)) {
       try {
         const decoded = await decodeArticle(record.bytes, {expected: record, now: this.now()});
-        const {knownCid, ...metadata} = record;
-        result.push({...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid} : {}), article: decoded.article});
+        const {knownCid, dag, ...metadata} = record;
+        result.push({...metadata, ...(knownCid && isSnapshotCid(knownCid) ? {knownCid, ...(Schema.is(SnapshotDag)(dag) ? {dag} : {})} : {}), article: decoded.article});
       } catch { /* Damaged files stay in Manage; one rejected body cannot hide other readable copies. */ }
     }
     return result;
@@ -473,6 +479,7 @@ export class LocalVault {
     await this.#update((records: StoredArticle[]) => {
       const updated: StoredArticle[] = records.map((record: StoredArticle) => {
         if (record.id !== contentHash) return record;
+        if (knownCid && record.knownCid && record.knownCid !== knownCid) throw new Error('The snapshot CID does not match this saved file.');
         changed = {
           ...record,
           [field]: value === true,

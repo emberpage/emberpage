@@ -4,9 +4,10 @@ import { BoundaryError } from '../domain/errors.ts';
 import type { ArticleCopy, IpfsMirror, Listing } from '../domain/types.ts';
 import { ensureOffscreen } from './offscreen-document.ts';
 import { SnapshotRoutes } from '../domain/routes.ts';
+import { decodeSnapshotDag, encodeSnapshotDag, SnapshotDagWire, validateSnapshotDag } from '../domain/dag.ts';
 import { MAX_IPFS_DAG_OVERHEAD } from '../domain/cid.ts';
 
-const io = <A>(operation: () => PromiseLike<A>) =>
+const io = <A>(operation: (signal: AbortSignal) => PromiseLike<A>) =>
   Effect.tryPromise({try: operation, catch: cause => BoundaryError.from(cause)});
 const Reply = Schema.Union([
   Schema.Struct({ok: Schema.Literal(true), data: Schema.Unknown}),
@@ -46,7 +47,8 @@ export class BrowserMeshClient {
 
   readonly mirrorEffect = Effect.fn('Mesh.pin')(function* (this: BrowserMeshClient, copy: ArticleCopy): Effect.fn.Return<IpfsMirror, BoundaryError> {
     const text = yield* Effect.try({try: () => file.decode(copy.bytes), catch: cause => BoundaryError.from(cause)});
-    const reply = yield* this.#request('PIN', {file: text});
+    const dag = copy.dag ? yield* io(signal => validateSnapshotDag(copy.knownCid ?? '', copy.dag, copy.bytes, signal)) : undefined;
+    const reply = yield* this.#request('PIN', {file: text, ...(copy.knownCid ? {knownCid: copy.knownCid} : {}), ...(dag ? {dag: encodeSnapshotDag(dag)} : {})});
     const mirror = yield* Schema.decodeUnknownEffect(mirrorReply)(reply).pipe(Effect.mapError(cause => BoundaryError.from(cause)));
     return {...mirror, routes: [...mirror.routes]};
   });
@@ -64,9 +66,12 @@ export class BrowserMeshClient {
       budget.remainingBytes -= maximumBytes;
     }
     const reply = yield* this.#request('READ', {listing, ...(routes ? {routes} : {})});
-    const text = yield* Schema.decodeUnknownEffect(Schema.String.check(Schema.isMaxLength(MAX_ARTICLE_BYTES)))(reply)
-      .pipe(Effect.mapError(cause => BoundaryError.from(cause)));
-    return yield* io(() => decodeArticle(new TextEncoder().encode(text), {expected: listing}));
+    const result = yield* Schema.decodeUnknownEffect(Schema.Struct({file: Schema.String.check(Schema.isMaxLength(MAX_ARTICLE_BYTES)),
+      knownCid: Schema.String, dag: SnapshotDagWire}))(reply).pipe(Effect.mapError(cause => BoundaryError.from(cause)));
+    if (result.knownCid !== listing.cid) return yield* BoundaryError.from(new Error('The received snapshot CID does not match.'));
+    const copy = yield* io(() => decodeArticle(new TextEncoder().encode(result.file), {expected: listing}));
+    const dag = yield* io(signal => validateSnapshotDag(result.knownCid, decodeSnapshotDag(result.dag), copy.bytes, signal));
+    return {...copy, knownCid: result.knownCid, dag};
   });
 
   readonly pauseEffect = Effect.fn('Mesh.pause')(function* (this: BrowserMeshClient) {

@@ -17,7 +17,10 @@ export interface Article {
   imageLimitExceeded?: boolean;
   imageWarning?: string;
 }
+export interface SnapshotBlock {cid: string; bytes: Uint8Array;}
+
 export interface ArticleCopy {
+  dag?: SnapshotBlock[];
   knownCid?: string;
   id?: string;
   article: Article;
